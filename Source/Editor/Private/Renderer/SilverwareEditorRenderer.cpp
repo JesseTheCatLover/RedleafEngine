@@ -19,6 +19,7 @@
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -32,6 +33,7 @@
 #include "Silverware/UI/Widgets/RangedSliderWidget.h"
 #include "Silverware/UI/Widgets/ScrollViewWidget.h"
 #include "Silverware/UI/Widgets/TextInputWidget.h"
+#include "Silverware/UI/Widgets/NumericInputWidget.h"
 
 namespace
 {
@@ -98,7 +100,6 @@ namespace
         using namespace Silverware;
 
         auto widget = Silverware::MakeUnique<ScrollViewWidget>();
-        widget->SetStyleVariant("Default");
         widget->SetLayout(std::move(layout));
         widget->SetHorizontalScrollbarVisibility(horizontalVisibility);
         widget->SetVerticalScrollbarVisibility(verticalVisibility);
@@ -1038,7 +1039,6 @@ namespace
         using namespace Silverware;
 
         auto widget = Silverware::MakeUnique<TextInputWidget>();
-        widget->SetStyleVariant("Default");
         widget->SetLayout(std::move(layout));
         widget->SetHintText(std::move(hintText));
 
@@ -1048,6 +1048,107 @@ namespace
             return nullptr;
 
         return rawWidget;
+    }
+
+    NumericInputWidget* AddNumericInput(
+        ContainerWidget& parent,
+        ENumericInputType numericType,
+        FWidgetLayout layout,
+        std::string hintText,
+        const char* variant = "Default")
+    {
+        using namespace Silverware;
+
+        auto widget = Silverware::MakeUnique<NumericInputWidget>(numericType);
+        if (variant && *variant)
+            widget->SetStyleVariant(variant);
+
+        widget->SetLayout(std::move(layout));
+        widget->SetHintText(std::move(hintText));
+
+        NumericInputWidget* rawWidget = widget.get();
+        if (!parent.AddChild(Silverware::TUniquePtr<CoreWidget>(widget.release())))
+            return nullptr;
+
+        return rawWidget;
+    }
+
+    std::string FormatNumericInputValue(
+        const Silverware::FNumericInputValue& value,
+        std::uint8_t precision)
+    {
+        return std::visit([precision](const auto numericValue)
+        {
+            using TValue = decltype(numericValue);
+            if constexpr (std::is_same_v<TValue, std::int32_t>)
+            {
+                return std::to_string(numericValue);
+            }
+            else
+            {
+                std::ostringstream stream;
+                stream << std::fixed << std::setprecision(static_cast<int>(precision))
+                       << numericValue;
+                return stream.str();
+            }
+        }, value);
+    }
+
+    Silverware::ContainerWidget* AddNumericSpinButtonGroup(
+        Silverware::ContainerWidget& parent,
+        Silverware::ContainerWidget*& outIncrementContent,
+        Silverware::ContainerWidget*& outDecrementContent)
+    {
+        using namespace Silverware;
+
+        outIncrementContent = nullptr;
+        outDecrementContent = nullptr;
+
+        FWidgetLayout groupLayout;
+        groupLayout.width = FLayoutLength::Units(24.0f);
+        groupLayout.height = FLayoutLength::Units(30.0f);
+
+        ContainerWidget* group = AddContainer(
+            parent,
+            "NumericInputSpinButtonGroup",
+            groupLayout,
+            MakeContainerLayout(
+                ELayoutDirection::Vertical,
+                1.0f,
+                EAlignment::Stretch,
+                EJustification::Start));
+
+        if (!group)
+            return nullptr;
+
+        const auto addContent = [group](const char* glyph) -> ContainerWidget*
+        {
+            FWidgetLayout contentLayout;
+            contentLayout.width = FLayoutLength::Percent(100.0f);
+            contentLayout.height = FLayoutLength::Units(15.5f);
+
+            ContainerWidget* content = AddContainer(
+                *group,
+                "NumericInputSpinButtonContent",
+                contentLayout,
+                MakeContainerLayout(
+                    ELayoutDirection::Horizontal,
+                    0.0f,
+                    EAlignment::Center,
+                    EJustification::Center));
+
+            if (!content || !AddText(*content, glyph, "NumericInputSpinButtonGlyph"))
+                return nullptr;
+
+            return content;
+        };
+
+        outIncrementContent = addContent("+");
+        outDecrementContent = addContent("-");
+        if (!outIncrementContent || !outDecrementContent)
+            return nullptr;
+
+        return group;
     }
 
     ProgressBarWidget* AddProgressBar(
@@ -2259,6 +2360,265 @@ bool SilverwareEditorRenderer::BuildPlaygroundLayout()
     disabledInput->SetText("Unavailable on this platform");
     disabledInput->SetEnabled(false);
 
+    // Numeric inputs.
+    FWidgetLayout numericInputPlaygroundLayout;
+    numericInputPlaygroundLayout.width = FLayoutLength::Percent(100.0f);
+    numericInputPlaygroundLayout.height = FLayoutLength::Auto();
+
+    m_NumericInputPlayground = AddContainer(
+        *m_ButtonPlayground,
+        nullptr,
+        numericInputPlaygroundLayout,
+        MakeContainerLayout(
+            ELayoutDirection::Vertical,
+            10.0f,
+            EAlignment::Start,
+            EJustification::Start));
+
+    if (!m_NumericInputPlayground ||
+        !AddText(*m_NumericInputPlayground, "NUMERIC INPUTS", "PanelTitle") ||
+        !AddText(*m_NumericInputPlayground,
+            "Typed numeric editing, precision, range fill, horizontal scrubbing and customizable step controls.",
+            "Body"))
+    {
+        return false;
+    }
+
+    const auto addNumericSampleRow = [this](const char* title, const char* description) -> ContainerWidget*
+    {
+        if (!AddText(*m_NumericInputPlayground, title, "Kicker") ||
+            !AddText(*m_NumericInputPlayground, description, "Body"))
+        {
+            return nullptr;
+        }
+
+        FWidgetLayout rowLayout;
+        rowLayout.width = FLayoutLength::Percent(100.0f);
+        rowLayout.height = FLayoutLength::Auto();
+        return AddContainer(
+            *m_NumericInputPlayground,
+            nullptr,
+            rowLayout,
+            MakeContainerLayout(
+                ELayoutDirection::Horizontal,
+                8.0f,
+                EAlignment::Center,
+                EJustification::Start));
+    };
+
+    // Integer: default constructor semantics, range visualization and root scrubbing.
+    ContainerWidget* integerInputRow = addNumericSampleRow(
+        "INTEGER / RANGE + CONTENT SCRUBBING",
+        "Drag horizontally across the text field to change the value. The fill visualizes its position in the range.");
+    if (!integerInputRow)
+        return false;
+
+    FWidgetLayout integerInputLayout;
+    integerInputLayout.width = FLayoutLength::Units(230.0f);
+    integerInputLayout.height = FLayoutLength::Units(30.0f);
+
+    NumericInputWidget* integerInput = AddNumericInput(
+        *integerInputRow,
+        ENumericInputType::Integer,
+        integerInputLayout,
+        "Enter an integer...");
+    TextWidget* integerValueLabel = AddText(*integerInputRow, "42", "Mono");
+    if (!integerInput || !integerValueLabel ||
+        !integerInput->SetRange(std::int32_t{0}, std::int32_t{100}) ||
+        !integerInput->SetValue(std::int32_t{42}))
+    {
+        return false;
+    }
+
+    integerInput->SetRangeFillVisible(true);
+    // DragEnabled defaults to true. Enable the optional content drag target for this sample.
+    integerInput->SetContentDragEnabled(true);
+    m_NumericInputValueChangedConnections[0] = integerInput->OnValueChanged().Connect(
+        [integerValueLabel](TValueChangedEvent<FNumericInputValue>& event)
+        {
+            integerValueLabel->SetText(FormatNumericInputValue(event.newValue, 0));
+        });
+    m_NumericInputValueCommittedConnections[0] = integerInput->OnValueChangeCommitted().Connect(
+        [](TValueChangeCommittedEvent<FNumericInputValue>& event)
+        {
+            std::cout << "[SilverwarePlayground]: Integer committed "
+                      << FormatNumericInputValue(event.oldValue, 0) << " -> "
+                      << FormatNumericInputValue(event.newValue, 0) << ".\n";
+        });
+
+    // Float: precision, range fill, step adjustment and external spin-button content.
+    ContainerWidget* floatInputRow = addNumericSampleRow(
+        "FLOAT / CUSTOM SPIN CONTENT",
+        "Precision 2, step 0.25, bounded range and content scrubbing. The external arrow widgets are non-owning associated content.");
+    if (!floatInputRow)
+        return false;
+
+    FWidgetLayout floatInputLayout;
+    floatInputLayout.width = FLayoutLength::Units(230.0f);
+    floatInputLayout.height = FLayoutLength::Units(30.0f);
+
+    NumericInputWidget* floatInput = AddNumericInput(
+        *floatInputRow,
+        ENumericInputType::Float,
+        floatInputLayout,
+        "Enter a float...",
+        "CustomSpinContent");
+    if (!floatInput ||
+        !floatInput->SetPrecision(2) ||
+        !floatInput->SetRange(-10.0f, 10.0f) ||
+        !floatInput->SetStep(0.25f) ||
+        !floatInput->SetValue(1.25f))
+    {
+        return false;
+    }
+
+    floatInput->SetRangeFillVisible(true);
+    floatInput->SetSpinButtonsVisible(true);
+    floatInput->SetContentDragEnabled(true);
+
+    ContainerWidget* floatIncrementContent = nullptr;
+    ContainerWidget* floatDecrementContent = nullptr;
+    if (!AddNumericSpinButtonGroup(
+            *floatInputRow, floatIncrementContent, floatDecrementContent) ||
+        !floatInput->SetIncrementButtonContentWidget(floatIncrementContent) ||
+        !floatInput->SetDecrementButtonContentWidget(floatDecrementContent))
+    {
+        return false;
+    }
+
+    TextWidget* floatValueLabel = AddText(*floatInputRow, "1.25", "Mono");
+
+    m_NumericInputValueChangedConnections[1] = floatInput->OnValueChanged().Connect(
+        [floatValueLabel](TValueChangedEvent<FNumericInputValue>& event)
+        {
+            floatValueLabel->SetText(FormatNumericInputValue(event.newValue, 2));
+        });
+    m_NumericInputValueCommittedConnections[1] = floatInput->OnValueChangeCommitted().Connect(
+        [](TValueChangeCommittedEvent<FNumericInputValue>& event)
+        {
+            std::cout << "[SilverwarePlayground]: Float committed "
+                      << FormatNumericInputValue(event.oldValue, 2) << " -> "
+                      << FormatNumericInputValue(event.newValue, 2) << ".\n";
+        });
+
+    // Double: higher display precision without a range or spin-button subtree.
+    ContainerWidget* doubleInputRow = addNumericSampleRow(
+        "DOUBLE / HIGH PRECISION",
+        "A double-precision value with eight fractional digits. Optional range fill and spin controls remain unconstructed.");
+    if (!doubleInputRow)
+        return false;
+
+    FWidgetLayout doubleInputLayout;
+    doubleInputLayout.width = FLayoutLength::Units(230.0f);
+    doubleInputLayout.height = FLayoutLength::Units(30.0f);
+
+    NumericInputWidget* doubleInput = AddNumericInput(
+        *doubleInputRow,
+        ENumericInputType::Double,
+        doubleInputLayout,
+        "Enter a double...");
+    TextWidget* doubleValueLabel = AddText(*doubleInputRow, "3.14159265", "Mono");
+    if (!doubleInput || !doubleValueLabel ||
+        !doubleInput->SetPrecision(8) ||
+        !doubleInput->SetStep(0.00000001) ||
+        !doubleInput->SetValue(3.14159265))
+    {
+        return false;
+    }
+
+    m_NumericInputValueChangedConnections[2] = doubleInput->OnValueChanged().Connect(
+        [doubleValueLabel](TValueChangedEvent<FNumericInputValue>& event)
+        {
+            doubleValueLabel->SetText(FormatNumericInputValue(event.newValue, 8));
+        });
+    m_NumericInputValueCommittedConnections[2] = doubleInput->OnValueChangeCommitted().Connect(
+        [](TValueChangeCommittedEvent<FNumericInputValue>& event)
+        {
+            std::cout << "[SilverwarePlayground]: Double committed "
+                      << FormatNumericInputValue(event.oldValue, 8) << " -> "
+                      << FormatNumericInputValue(event.newValue, 8) << ".\n";
+        });
+
+    // Integer: built-in spin controllers with pointer scrubbing disabled.
+    ContainerWidget* internalSpinInputRow = addNumericSampleRow(
+        "INTEGER / INTERNAL SPINS / DRAG DISABLED",
+        "Uses the built-in increment/decrement controllers. Pointer scrubbing is disabled.");
+    if (!internalSpinInputRow)
+        return false;
+
+    FWidgetLayout internalSpinInputLayout;
+    internalSpinInputLayout.width = FLayoutLength::Units(230.0f);
+    internalSpinInputLayout.height = FLayoutLength::Units(30.0f);
+
+    NumericInputWidget* internalSpinInput = AddNumericInput(
+        *internalSpinInputRow,
+        ENumericInputType::Integer,
+        internalSpinInputLayout,
+        "Use the spin buttons...");
+    TextWidget* internalSpinValueLabel = AddText(*internalSpinInputRow, "25", "Mono");
+    if (!internalSpinInput || !internalSpinValueLabel ||
+        !internalSpinInput->SetRange(std::int32_t{0}, std::int32_t{100}) ||
+        !internalSpinInput->SetStep(std::int32_t{5}) ||
+        !internalSpinInput->SetValue(std::int32_t{25}))
+    {
+        return false;
+    }
+
+    internalSpinInput->SetSpinButtonsVisible(true);
+    internalSpinInput->SetDragEnabled(false);
+
+    m_NumericInputValueChangedConnections[3] = internalSpinInput->OnValueChanged().Connect(
+        [internalSpinValueLabel](TValueChangedEvent<FNumericInputValue>& event)
+        {
+            internalSpinValueLabel->SetText(FormatNumericInputValue(event.newValue, 0));
+        });
+    m_NumericInputValueCommittedConnections[3] = internalSpinInput->OnValueChangeCommitted().Connect(
+        [](TValueChangeCommittedEvent<FNumericInputValue>& event)
+        {
+            std::cout << "[SilverwarePlayground]: Internal-spin integer committed "
+                      << FormatNumericInputValue(event.oldValue, 0) << " -> "
+                      << FormatNumericInputValue(event.newValue, 0) << ".\n";
+        });
+
+    // Read-only: text remains selectable while the associated spin content is disabled.
+    ContainerWidget* readOnlyNumericRow = addNumericSampleRow(
+        "READ-ONLY / DISABLED SPIN CONTENT",
+        "The text can still receive focus and be copied. Increment/decrement content receives the disabled state.");
+    if (!readOnlyNumericRow)
+        return false;
+
+    FWidgetLayout readOnlyNumericLayout;
+    readOnlyNumericLayout.width = FLayoutLength::Units(230.0f);
+    readOnlyNumericLayout.height = FLayoutLength::Units(30.0f);
+
+    NumericInputWidget* readOnlyNumericInput = AddNumericInput(
+        *readOnlyNumericRow,
+        ENumericInputType::Integer,
+        readOnlyNumericLayout,
+        "Read-only numeric value...",
+        "CustomSpinContent");
+    if (!readOnlyNumericInput ||
+        !readOnlyNumericInput->SetValue(std::int32_t{75}) ||
+        !readOnlyNumericInput->SetRange(std::int32_t{0}, std::int32_t{100}))
+    {
+        return false;
+    }
+
+    readOnlyNumericInput->SetRangeFillVisible(true);
+    readOnlyNumericInput->SetSpinButtonsVisible(true);
+
+    ContainerWidget* readOnlyIncrementContent = nullptr;
+    ContainerWidget* readOnlyDecrementContent = nullptr;
+    if (!AddNumericSpinButtonGroup(
+            *readOnlyNumericRow, readOnlyIncrementContent, readOnlyDecrementContent) ||
+        !readOnlyNumericInput->SetIncrementButtonContentWidget(readOnlyIncrementContent) ||
+        !readOnlyNumericInput->SetDecrementButtonContentWidget(readOnlyDecrementContent))
+    {
+        return false;
+    }
+
+    readOnlyNumericInput->SetReadOnly(true);
+
     // Progress bars.
     FWidgetLayout progressBarPlaygroundLayout;
     progressBarPlaygroundLayout.width = FLayoutLength::Percent(100.0f);
@@ -2501,8 +2861,8 @@ bool SilverwareEditorRenderer::BuildPlaygroundLayout()
             EJustification::SpaceBetween));
 
     if (!footer ||
-        !AddText(*footer, "Phase 3", "Phase3")
-        ||!AddText(*footer, "Text Input + Selection", "Mono")
+        !AddText(*footer, "Primitive Widgets", "Phase3")
+        ||!AddText(*footer, "Numeric Input + Scrubbing", "Mono")
         )
     {
         return false;
@@ -2533,6 +2893,12 @@ void SilverwareEditorRenderer::Shutdown()
     m_TextInputChangedConnection.Disconnect();
     m_TextInputCommittedConnection.Disconnect();
 
+    for (auto& connection : m_NumericInputValueChangedConnections)
+        connection.Disconnect();
+
+    for (auto& connection : m_NumericInputValueCommittedConnections)
+        connection.Disconnect();
+
     for (auto& connection : m_FontButtonClickConnections)
         connection.Disconnect();
 
@@ -2560,6 +2926,8 @@ void SilverwareEditorRenderer::Shutdown()
     m_ButtonPlayground = nullptr;
     m_InteractiveBlockPlayground = nullptr;
     m_ProgressBarPlayground = nullptr;
+    m_NumericInputPlayground = nullptr;
     m_RootWidget.reset();
     m_Backend = nullptr;
 }
+
