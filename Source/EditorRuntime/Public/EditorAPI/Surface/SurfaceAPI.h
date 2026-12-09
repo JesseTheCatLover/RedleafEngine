@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "Core/Memory/SmartPointers.h"
+#include "Rendering/IPlatformCursor.h"
 
 struct FWindowDesc;
 class IPlatformWindow;
@@ -40,10 +41,21 @@ public:
     TSharedPtr<IPlatformWindow> CreateWindow(const FWindowDesc& desc);
     void DestroyWindow(const TSharedPtr<IPlatformWindow>& window);
 
-    // Cursor
-    void SetCursorDisabled();
-    void SetCursorHidden();
+    [[nodiscard]] IPlatformCursor& GetCursorController();
+
+    // Cursor modes
+    void SetCursorMode(ECursorMode mode);
+
     void SetCursorVisible();
+    void SetCursorHidden();
+    void SetCursorCaptured();
+    void SetCursorDisabled();
+    void SetCursorLocked();
+
+    // Cursor shape
+    void SetCursorShape(ECursorShape shape);
+
+    [[nodiscard]] bool IsCapturedCursorModeSupported() const;
 
     InputManager& GetInputManager() const { return m_InputManager; }
 };

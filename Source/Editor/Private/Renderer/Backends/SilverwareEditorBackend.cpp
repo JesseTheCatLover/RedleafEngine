@@ -4,10 +4,11 @@
 
 #include "EditorRuntime.h"
 #include "Rendering/IPlatformWindow.h"
+#include "Rendering/IPlatformCursor.h"
 
-#include "Silverware/Backends/RmlUi/RmlUiBackendRuntime.h"
+#include "Silverware/Backends/BackendRuntimeFactory.h"
+
 #include "EditorInput/Silverware/SilverwareInputBridge.h"
-#include "Silverware/Core/Resources/FDirectoryResource.h"
 #include "Silverware/Core/Resources/ResourcePath.h"
 #include "Silverware/Core/Resources/IMountableResourceProvider.h"
 #include "Silverware/Core/Resources/LayeredResourceProvider.h"
@@ -24,9 +25,6 @@
 
 namespace
 {
-    constexpr char kSilverwareRootDocument[] =
-        "silverware:/Backends/RmlUi/Documents/SilverwareRoot.rml";
-
     constexpr float kDefaultUIScale = 1.0f;
 
     constexpr char kRedleafDarkStylesheet[] = "engine:/Editor/Stylesheets/Redleaf.InkBlue.Dark.swstyle";
@@ -45,6 +43,25 @@ namespace
             return yScale;
 
         return 1.0f;
+    }
+
+    ECursorShape ToPlatformCursorShape(Silverware::EUICursorShape shape) noexcept
+    {
+        switch (shape)
+        {
+        case Silverware::EUICursorShape::Arrow: return ECursorShape::Arrow;
+        case Silverware::EUICursorShape::Text: return ECursorShape::Text;
+        case Silverware::EUICursorShape::Crosshair: return ECursorShape::Crosshair;
+        case Silverware::EUICursorShape::Hand: return ECursorShape::Hand;
+        case Silverware::EUICursorShape::ResizeHorizontal: return ECursorShape::ResizeHorizontal;
+        case Silverware::EUICursorShape::ResizeVertical: return ECursorShape::ResizeVertical;
+        case Silverware::EUICursorShape::ResizeDiagonalNWSE: return ECursorShape::ResizeDiagonalNWSE;
+        case Silverware::EUICursorShape::ResizeDiagonalNESW: return ECursorShape::ResizeDiagonalNESW;
+        case Silverware::EUICursorShape::ResizeAll: return ECursorShape::ResizeAll;
+        case Silverware::EUICursorShape::NotAllowed: return ECursorShape::NotAllowed;
+        }
+
+        return ECursorShape::Arrow;
     }
 
     const char* GetFontRegistrationStatusName(Silverware::EFontRegistrationStatus status)
@@ -76,7 +93,11 @@ SilverwareEditorBackend::~SilverwareEditorBackend()
     Shutdown();
 }
 
-bool SilverwareEditorBackend::Initialize(EditorRuntime& editorRuntime, InputManager& inputManager, IPlatformWindow& window,
+bool SilverwareEditorBackend::Initialize(
+    EditorRuntime& editorRuntime,
+    InputManager& inputManager,
+    IPlatformWindow& window,
+    IPlatformCursor* cursorController,
     std::span<const Silverware::FResourcePath> registeredFonts)
 {
     Shutdown();
@@ -130,7 +151,20 @@ bool SilverwareEditorBackend::Initialize(EditorRuntime& editorRuntime, InputMana
         std::cerr << "[SilverwareEditorBackend]: No host fonts passed registration validation; "
                      "continuing without host fonts.\n";
 
-    if (!InitializeRuntime(window))
+    Silverware::FBackendRuntimeServices backendRuntimeServices;
+    backendRuntimeServices.clipboard = m_Clipboard;
+
+    if (cursorController)
+    {
+        backendRuntimeServices.setCursorShapeCallback = [&window, cursorController](Silverware::EUICursorShape shape)
+        {
+            cursorController->SetShape(window, ToPlatformCursorShape(shape));
+        };
+    }
+
+    TUniquePtr<Silverware::IBackendRuntime> backendRuntime =
+        Silverware::CreateDefaultBackendRuntime(std::move(backendRuntimeServices));
+    if (!backendRuntime || !InitializeRuntime(window, std::move(backendRuntime)))
     {
         Shutdown();
         return false;
@@ -138,7 +172,7 @@ bool SilverwareEditorBackend::Initialize(EditorRuntime& editorRuntime, InputMana
 
     m_InputBridge = MakeUnique<SilverwareInputBridge>();
 
-    if (!m_InputBridge->Initialize(inputManager, *m_EditorUIContext))
+    if (!m_InputBridge->Initialize(inputManager, *m_EditorUIContext, window, cursorController))
     {
         std::cerr << "[SilverwareEditorBackend]: Failed to initialize input bridge.\n";
         Shutdown();
@@ -148,9 +182,18 @@ bool SilverwareEditorBackend::Initialize(EditorRuntime& editorRuntime, InputMana
     return true;
 }
 
-bool SilverwareEditorBackend::Initialize(EditorRuntime& editorRuntime, InputManager& inputManager, IPlatformWindow& window)
+bool SilverwareEditorBackend::Initialize(
+    EditorRuntime& editorRuntime,
+    InputManager& inputManager,
+    IPlatformWindow& window,
+    IPlatformCursor* cursorService)
 {
-    return Initialize(editorRuntime, inputManager, window, std::span<const Silverware::FResourcePath>{});
+    return Initialize(
+        editorRuntime,
+        inputManager,
+        window,
+        cursorService,
+        std::span<const Silverware::FResourcePath>{});
 }
 
 bool SilverwareEditorBackend::MountResources(EditorRuntime& editorRuntime)
@@ -178,9 +221,11 @@ bool SilverwareEditorBackend::MountResources(EditorRuntime& editorRuntime)
     return true;
 }
 
-bool SilverwareEditorBackend::InitializeRuntime(IPlatformWindow& window)
+bool SilverwareEditorBackend::InitializeRuntime(
+    IPlatformWindow& window,
+    TUniquePtr<Silverware::IBackendRuntime> backendRuntime)
 {
-    if (!m_RenderingContext || !m_ResourceProvider || !m_FontRegistry)
+    if (!m_RenderingContext || !m_ResourceProvider || !m_FontRegistry || !backendRuntime)
     {
         std::cerr << "[SilverwareEditorBackend]: Resources and rendering context must be ready before host initialization.\n";
         return false;
@@ -198,18 +243,8 @@ bool SilverwareEditorBackend::InitializeRuntime(IPlatformWindow& window)
 
     const float displayScale = GetDisplayScale(window);
 
-    Silverware::Backends::RmlUi::FRmlUiBackendRuntimeConfig backendConfig;
-
-    if (!Silverware::FResourcePath::TryParse(kSilverwareRootDocument, backendConfig.rootDocument))
-    {
-        std::cerr << "[SilverwareEditorBackend]: Invalid root document resource path.\n";
-        return false;
-    }
-
-    backendConfig.clipboard = m_Clipboard;
-
     Silverware::FSilverwareHostConfig hostConfig;
-    hostConfig.backendRuntime = MakeUnique<Silverware::Backends::RmlUi::RmlUiBackendRuntime>(TakeUniqueOwnership(backendConfig));
+    hostConfig.backendRuntime = std::move(backendRuntime);
     hostConfig.resourceProvider = Silverware::TakeUniqueOwnership(m_ResourceProvider);
     hostConfig.fontRegistry = Silverware::TakeUniqueOwnership(m_FontRegistry);
     hostConfig.widgetManagerFactory = Silverware::MakeUnique<Silverware::UIWidgetManagerCollectionFactory>();

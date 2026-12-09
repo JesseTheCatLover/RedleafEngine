@@ -7,6 +7,7 @@
 #include <vector>
 
 class GLFWWindow;
+class GLFWCursorController;
 struct GLFWwindow;
 
 class GLFWSurface : public IPlatformSurface
@@ -17,6 +18,7 @@ private:
 
     // Track created windows
     std::vector<TSharedPtr<GLFWWindow>> m_Windows;
+    TUniquePtr<GLFWCursorController> m_CursorController;
 
     bool m_Initialized = false;
     bool m_Shutdown = false;
@@ -24,7 +26,7 @@ private:
     IPlatformSurface::FOnWindowFocusChanged m_FocusDelegate = nullptr;
 
 public:
-    GLFWSurface() = default;
+    GLFWSurface();
     ~GLFWSurface() override;
 
     bool Initialize() override;
@@ -53,6 +55,8 @@ public:
 
     float GetTimeSeconds() override;
 
+    [[nodiscard]] IPlatformCursor* GetCursorController() noexcept override;
+
     GetProcAddressFunc GetProcAddressFunction() const override;
 
     void* GetPlatformSpecificHandle() const override { return nullptr; }
@@ -67,6 +71,4 @@ public:
     bool TryGetClipboardText(std::string& outText) override;
     void SetClipboardText(std::string_view text) override;
 
-private:
-    void UpdateCursor();
 };

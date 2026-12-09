@@ -8,6 +8,7 @@
 #include <sstream>
 
 #include "GLFWWindow.h"
+#include "GLFWCursorController.h"
 
 namespace
 {
@@ -70,6 +71,10 @@ namespace
     }
 }
 
+GLFWSurface::GLFWSurface()
+{
+}
+
 GLFWSurface::~GLFWSurface()
 {
     Shutdown();
@@ -88,6 +93,7 @@ bool GLFWSurface::Initialize()
 
     m_Initialized = true;
     m_Shutdown = false;
+    m_CursorController = MakeUnique<GLFWCursorController>();
 
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
@@ -118,6 +124,7 @@ void GLFWSurface::Shutdown()
 
     m_Windows.clear();
     m_PrimaryWindow.reset();
+    m_CursorController.reset();
 
     NFD_Quit();
 
@@ -147,6 +154,8 @@ TSharedPtr<IPlatformWindow> GLFWSurface::CreateWindow(const FWindowDesc& windowD
         std::cerr << "[GLFWSurface]: Failed to create GLFWWindow\n";
         return nullptr;
     }
+
+    window->m_CursorController = m_CursorController.get();
 
     // Close handler – delegates to surface
     window->SetCloseHandler(
@@ -315,6 +324,11 @@ void GLFWSurface::PollSurfaceEvents()
 float GLFWSurface::GetTimeSeconds()
 {
     return static_cast<float>(glfwGetTime());
+}
+
+IPlatformCursor* GLFWSurface::GetCursorController() noexcept
+{
+    return m_CursorController.get();
 }
 
 IPlatformSurface::GetProcAddressFunc GLFWSurface::GetProcAddressFunction() const

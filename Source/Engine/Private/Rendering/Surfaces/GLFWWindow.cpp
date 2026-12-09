@@ -4,19 +4,20 @@
 
 #include "GLFW/glfw3.h"
 #include <iostream>
+#include <utility>
 
 #if defined(JENGINE_PLATFORM_WINDOWS)
 #include "stb/stb_image.h"
 #endif
 
 GLFWWindow::GLFWWindow(const FWindowDesc& initialState, GLFWwindow* shareContext)
-    : m_State(initialState)
-    , m_ShareContext(shareContext)
+: m_State(initialState), m_ShareContext(shareContext)
 {
 }
 
 GLFWWindow::~GLFWWindow()
 {
+    Shutdown();
 }
 
 bool GLFWWindow::Initialize()
@@ -150,18 +151,17 @@ bool GLFWWindow::Initialize()
     m_Window,
     [](GLFWwindow* window, int focused)
     {
-        auto* self =
-            static_cast<GLFWWindow*>(
-                glfwGetWindowUserPointer(window));
+        auto* self = static_cast<GLFWWindow*>(glfwGetWindowUserPointer(window));
 
         if (!self)
             return;
 
+        if (focused != GLFW_TRUE)
+            self->m_bCursorWrappingEnabled = false;
+
         if (self->m_FocusCallback)
         {
-            self->m_FocusCallback(
-                *self,
-                focused == GLFW_TRUE);
+            self->m_FocusCallback(*self, focused == GLFW_TRUE);
         }
     });
 
@@ -181,19 +181,33 @@ bool GLFWWindow::Initialize()
     glfwSwapInterval(m_State.bvSync ? 1 : 0);
 
     UpdateCursor();
+    UpdateCursorShape();
     return true;
 }
 
 void GLFWWindow::Shutdown()
 {
+    m_bCursorWrappingEnabled.store(false);
+
     if (m_Window)
     {
         // Clear the user pointer so any future GLFW callbacks become harmless
         glfwSetWindowUserPointer(m_Window, nullptr);
 
+        glfwSetCursor(m_Window, nullptr);
         glfwDestroyWindow(m_Window);
         m_Window = nullptr;
     }
+
+    if (m_Cursor)
+    {
+        glfwDestroyCursor(m_Cursor);
+        m_Cursor = nullptr;
+    }
+
+    m_CursorShape = ECursorShape::Arrow;
+    m_bCursorWrappingEnabled = false;
+    m_CursorController = nullptr;
 }
 
 void GLFWWindow::SetCloseHandler(FCloseHandler handler)
@@ -421,8 +435,7 @@ void GLFWWindow::SetWindowState(EWindowState state)
                 glfwRestoreWindow(m_Window);
             }
 
-            m_State.windowState =
-                EWindowState::Normal;
+            m_State.windowState = EWindowState::Normal;
 
             break;
         }
@@ -451,35 +464,24 @@ void GLFWWindow::SetWindowState(EWindowState state)
 
             glfwMaximizeWindow(m_Window);
 
-            m_State.windowState =
-                EWindowState::Maximized;
+            m_State.windowState = EWindowState::Maximized;
 
             break;
         }
 
         case EWindowState::Fullscreen:
         {
-            // Preserve the current windowed geometry so we
-            // can restore it when leaving fullscreen.
+            // Preserve the current windowed geometry so we can restore it when leaving fullscreen.
             if (m_State.windowState != EWindowState::Fullscreen)
             {
-                glfwGetWindowPos(
-                    m_Window,
-                    &m_WindowedX,
-                    &m_WindowedY
-                );
+                glfwGetWindowPos(m_Window, &m_WindowedX, &m_WindowedY);
 
-                glfwGetWindowSize(
-                    m_Window,
-                    &m_WindowedWidth,
-                    &m_WindowedHeight
-                );
+                glfwGetWindowSize(m_Window, &m_WindowedWidth, &m_WindowedHeight);
 
                 m_bHasSavedWindowedGeometry = true;
             }
 
-            const GLFWvidmode* mode =
-                glfwGetVideoMode(monitor);
+            const GLFWvidmode* mode = glfwGetVideoMode(monitor);
 
             if (!mode)
                 return;
@@ -496,8 +498,7 @@ void GLFWWindow::SetWindowState(EWindowState state)
 
             m_State.width = mode->width;
             m_State.height = mode->height;
-            m_State.windowState =
-                EWindowState::Fullscreen;
+            m_State.windowState = EWindowState::Fullscreen;
 
             break;
         }
@@ -512,11 +513,7 @@ void GLFWWindow::SetPosition(int x, int y)
     if (!m_Window)
         return;
 
-    glfwSetWindowPos(
-        m_Window,
-        x,
-        y
-    );
+    glfwSetWindowPos(m_Window, x, y);
 }
 
 void GLFWWindow::Show()
@@ -592,28 +589,26 @@ void* GLFWWindow::GetNativeHandle() const
     return reinterpret_cast<void*>(m_Window);
 }
 
-void GLFWWindow::SetCursorMode(ECursorMode mode)
+void GLFWWindow::SetCursorModeNative(ECursorMode mode)
 {
+    if (m_CursorMode == mode)
+        return;
+
+    // Window-edge wrapping requires a normally moving pointer.
+    if (mode != ECursorMode::Visible)
+        m_bCursorWrappingEnabled.store(false);
+
     m_CursorMode = mode;
     UpdateCursor();
 }
 
-void GLFWWindow::SetCursorVisible()
+void GLFWWindow::SetCursorShapeNative(ECursorShape shape)
 {
-    m_CursorMode = ECursorMode::Visible;
-    UpdateCursor();
-}
+    if (!m_Window || m_CursorShape == shape)
+        return;
 
-void GLFWWindow::SetCursorHidden()
-{
-    m_CursorMode = ECursorMode::Hidden;
-    UpdateCursor();
-}
-
-void GLFWWindow::SetCursorDisabled()
-{
-    m_CursorMode = ECursorMode::Disabled;
-    UpdateCursor();
+    m_CursorShape = shape;
+    UpdateCursorShape();
 }
 
 void GLFWWindow::SetFramebufferResizeCallback(FResizeCallback callback)
@@ -643,10 +638,117 @@ void GLFWWindow::UpdateCursor()
         case ECursorMode::Hidden:
             glfwSetInputMode(m_Window, GLFW_CURSOR, GLFW_CURSOR_HIDDEN);
             break;
+        case ECursorMode::Captured:
+#ifdef GLFW_CURSOR_CAPTURED
+            glfwSetInputMode(m_Window, GLFW_CURSOR, GLFW_CURSOR_CAPTURED);
+#else
+            glfwSetInputMode(m_Window, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
+#endif
+            break;
         case ECursorMode::Disabled:
+        case ECursorMode::Locked:
+            // Disabled exposes GLFW's virtual cursor position to UI hit-testing.
+            // Locked uses the same native relative mode, but the Silverware bridge
+            // pins the UI pointer position while preserving raw movement deltas.
             glfwSetInputMode(m_Window, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
             break;
     }
+}
+
+void GLFWWindow::UpdateCursorShape()
+{
+    if (!m_Window)
+        return;
+
+    int glfwShape = GLFW_ARROW_CURSOR;
+
+    switch (m_CursorShape)
+    {
+        case ECursorShape::Arrow:
+            glfwSetCursor(m_Window, nullptr);
+            if (m_Cursor)
+            {
+                glfwDestroyCursor(m_Cursor);
+                m_Cursor = nullptr;
+            }
+            return;
+
+        case ECursorShape::Text:
+            glfwShape = GLFW_IBEAM_CURSOR;
+            break;
+        case ECursorShape::Crosshair:
+            glfwShape = GLFW_CROSSHAIR_CURSOR;
+            break;
+        case ECursorShape::Hand:
+#ifdef GLFW_POINTING_HAND_CURSOR
+            glfwShape = GLFW_POINTING_HAND_CURSOR;
+#else
+            glfwShape = GLFW_HAND_CURSOR;
+#endif
+            break;
+        case ECursorShape::ResizeHorizontal:
+#ifdef GLFW_RESIZE_EW_CURSOR
+            glfwShape = GLFW_RESIZE_EW_CURSOR;
+#else
+            glfwShape = GLFW_HRESIZE_CURSOR;
+#endif
+            break;
+        case ECursorShape::ResizeVertical:
+#ifdef GLFW_RESIZE_NS_CURSOR
+            glfwShape = GLFW_RESIZE_NS_CURSOR;
+#else
+            glfwShape = GLFW_VRESIZE_CURSOR;
+#endif
+            break;
+        case ECursorShape::ResizeDiagonalNWSE:
+#ifdef GLFW_RESIZE_NWSE_CURSOR
+            glfwShape = GLFW_RESIZE_NWSE_CURSOR;
+#else
+            glfwShape = GLFW_ARROW_CURSOR;
+#endif
+            break;
+        case ECursorShape::ResizeDiagonalNESW:
+#ifdef GLFW_RESIZE_NESW_CURSOR
+            glfwShape = GLFW_RESIZE_NESW_CURSOR;
+#else
+            glfwShape = GLFW_ARROW_CURSOR;
+#endif
+            break;
+        case ECursorShape::ResizeAll:
+#ifdef GLFW_RESIZE_ALL_CURSOR
+            glfwShape = GLFW_RESIZE_ALL_CURSOR;
+#else
+            glfwShape = GLFW_ARROW_CURSOR;
+#endif
+            break;
+        case ECursorShape::NotAllowed:
+#ifdef GLFW_NOT_ALLOWED_CURSOR
+            glfwShape = GLFW_NOT_ALLOWED_CURSOR;
+#else
+            glfwShape = GLFW_ARROW_CURSOR;
+#endif
+            break;
+    }
+
+    GLFWcursor* cursor = glfwCreateStandardCursor(glfwShape);
+    if (!cursor)
+    {
+        m_CursorShape = ECursorShape::Arrow;
+        glfwSetCursor(m_Window, nullptr);
+        if (m_Cursor)
+        {
+            glfwDestroyCursor(m_Cursor);
+            m_Cursor = nullptr;
+        }
+        return;
+    }
+
+    glfwSetCursor(m_Window, cursor);
+
+    if (m_Cursor)
+        glfwDestroyCursor(m_Cursor);
+
+    m_Cursor = cursor;
 }
 
 void GLFWWindow::PollSizeChanges()

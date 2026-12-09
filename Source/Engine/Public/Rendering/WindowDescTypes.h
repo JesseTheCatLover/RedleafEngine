@@ -40,5 +40,7 @@ enum class ECursorMode
 {
     Visible,
     Hidden,
-    Disabled
+    Disabled,
+    Captured,
+    Locked
 };

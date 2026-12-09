@@ -2,12 +2,15 @@
 
 #pragma once
 #include <string>
+#include <string_view>
 #include <functional>
+#include <vector>
 
 #include "WindowDescTypes.h"
 #include "Core/Memory/SmartPointers.h"
 
 class IPlatformWindow;
+class IPlatformCursor;
 
 class IPlatformSurface
 {
@@ -54,6 +57,9 @@ public:
     virtual void PollSurfaceEvents() = 0;
 
     virtual float GetTimeSeconds() = 0;
+
+    // Optional platform cursor service. The surface owns the cursor controller's lifetime.
+    [[nodiscard]] virtual IPlatformCursor* GetCursorController() noexcept { return nullptr; }
 
     virtual void* GetPlatformSpecificHandle() const { return nullptr; } // optional override
 

@@ -4,7 +4,6 @@
 
 #include <span>
 #include <string>
-#include <string_view>
 
 #include "Core/Memory/SmartPointers.h"
 #include "Silverware/CoreBackend/IRenderingContext.h"
@@ -16,6 +15,8 @@ namespace Silverware
 {
     class IClipboard;
 }
+
+class IPlatformCursor;
 
 class InputManager;
 class SilverwareInputBridge;
@@ -44,10 +45,18 @@ public:
     SilverwareEditorBackend(const SilverwareEditorBackend&) = delete;
     SilverwareEditorBackend& operator=(const SilverwareEditorBackend&) = delete;
 
-    [[nodiscard]] bool Initialize(EditorRuntime& editorRuntime, InputManager& inputManager, IPlatformWindow& window,
+    [[nodiscard]] bool Initialize(
+        EditorRuntime& editorRuntime,
+        InputManager& inputManager,
+        IPlatformWindow& window,
+        IPlatformCursor* cursorController,
         std::span<const Silverware::FResourcePath> registeredFonts);
 
-    [[nodiscard]] bool Initialize(EditorRuntime& editorRuntime, InputManager& inputManager, IPlatformWindow& window);
+    [[nodiscard]] bool Initialize(
+        EditorRuntime& editorRuntime,
+        InputManager& inputManager,
+        IPlatformWindow& window,
+        IPlatformCursor* cursorService);
 
     void Shutdown();
 
@@ -61,9 +70,9 @@ public:
 
     [[nodiscard]] bool SetActiveTheme(const Silverware::FThemeID &themeID, std::string *outError = nullptr);
 
-void ClearActiveTheme() noexcept;
+    void ClearActiveTheme() noexcept;
 
-    [[nodiscard]] bool TryGetWidgetSize(const Silverware::CoreWidget& widget,float& outWidth, float& outHeight) const;
+    [[nodiscard]] bool TryGetWidgetSize(const Silverware::CoreWidget& widget, float& outWidth, float& outHeight) const;
 
     [[nodiscard]] Silverware::SilverwareUIContext* GetEditorUIContext() noexcept;
     [[nodiscard]] Silverware::SilverwareHost* GetHost() noexcept;
@@ -74,5 +83,5 @@ void ClearActiveTheme() noexcept;
 
 private:
     [[nodiscard]] bool MountResources(EditorRuntime& editorRuntime);
-    [[nodiscard]] bool InitializeRuntime(IPlatformWindow& window);
+    [[nodiscard]] bool InitializeRuntime(IPlatformWindow& window, TUniquePtr<Silverware::IBackendRuntime> backendRuntime);
 };

@@ -1,9 +1,15 @@
 //  Copyright 2025-2026 JesseTheCatLover. All Rights Reserved.
 
 #pragma once
+#include <atomic>
 #include "Rendering/IPlatformWindow.h"
+#include "Rendering/IPlatformCursor.h"
 
 struct GLFWwindow;
+struct GLFWcursor;
+
+class GLFWCursorController;
+class GLFWInputBackend;
 
 class GLFWWindow : public IPlatformWindow
 {
@@ -19,6 +25,9 @@ private:
     GLFWwindow* m_ShareContext = nullptr;
     FWindowDesc m_State{};
     ECursorMode m_CursorMode = ECursorMode::Visible;
+    ECursorShape m_CursorShape = ECursorShape::Arrow;
+    GLFWcursor* m_Cursor = nullptr;
+    std::atomic_bool m_bCursorWrappingEnabled = false;
 
     FResizeCallback m_FramebufferResizeCallback;
     FResizeCallback m_WindowResizeCallback;
@@ -27,6 +36,10 @@ private:
     FCloseHandler m_CloseHandler;
 
     friend class GLFWSurface;
+    friend class GLFWCursorController;
+    friend class GLFWInputBackend;
+
+    IPlatformCursor* m_CursorController = nullptr;
 
     int m_WindowedX = 0;
     int m_WindowedY = 0;
@@ -91,11 +104,6 @@ public:
 
     void* GetNativeHandle() const override;
 
-    void SetCursorMode(ECursorMode mode) override;
-    void SetCursorVisible() override;
-    void SetCursorHidden() override;
-    void SetCursorDisabled() override;
-
     void SetFramebufferResizeCallback(FResizeCallback callback) override;
     void SetWindowResizeCallback(FResizeCallback callback) override;
     void SetFocusCallback(FFocusCallback callback) override;
@@ -103,6 +111,9 @@ public:
 private:
     // Internal helper
     void UpdateCursor();
+    void UpdateCursorShape();
+    void SetCursorModeNative(ECursorMode mode);
+    void SetCursorShapeNative(ECursorShape shape);
 
     void PollSizeChanges();
 };

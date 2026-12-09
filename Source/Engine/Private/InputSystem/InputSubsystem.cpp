@@ -1,4 +1,4 @@
-//  Copyright 2025 JesseTheCatLover. All Rights Reserved.
+// Copyright 2025-2026 JesseTheCatLover. All Rights Reserved.
 
 #include "InputSubsystem.h"
 #include <algorithm>
@@ -38,6 +38,7 @@ bool InputSubsystem::Initialize(IInputBackend* backend)
     }
 
     m_Backend = backend;
+
     m_Events.clear();
     m_DevicesState.clear();
     m_PrevDevicesState.clear();

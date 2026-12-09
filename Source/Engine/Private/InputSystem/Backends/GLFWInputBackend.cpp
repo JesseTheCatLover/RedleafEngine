@@ -1,14 +1,20 @@
 //  Copyright 2025 JesseTheCatLover. All Rights Reserved.
 
 #include "GLFWInputBackend.h"
+#include "Rendering/Surfaces/GLFWWindow.h"
+
+#include <algorithm>
 #include <cmath>
+#include <utility>
+#include <unordered_map>
+
 #include "GLFWInputMapping.h"
 #include "Rendering/IPlatformWindow.h"
+#include "Rendering/IPlatformCursor.h"
 
 namespace
 {
     std::unordered_map<GLFWwindow*, GLFWInputBackend*> s_WindowToBackend;
-
     FRawInputModifiers MakeModifiers(int mods)
     {
         FRawInputModifiers modifiers{};
@@ -52,64 +58,114 @@ namespace
 
         return modifiers;
     }
+
 }
 
 GLFWInputBackend::GLFWInputBackend(GLFWwindow* window)
     : m_Window(window)
 {
-    // Register this backend for this window
-    s_WindowToBackend[m_Window] = this;
+    // GLFWWindow stores itself in the native window user pointer.
+    // Resolve the platform abstraction here as well as through SetTargetWindow(),
+    // so the backend can use native cursor capabilities from its initial window.
+    if (m_Window)
+    {
+        auto* owner = static_cast<GLFWWindow*>(glfwGetWindowUserPointer(m_Window));
+        m_PlatformWindow = owner;
+        m_CursorService = owner ? owner->m_CursorController : nullptr;
+        s_WindowToBackend[m_Window] = this;
+    }
 
-    // Register GLFW callbacks
-    glfwSetKeyCallback (m_Window, &GLFWInputBackend::KeyCallback);
-    glfwSetMouseButtonCallback(m_Window, &GLFWInputBackend::MouseButtonCallback);
-    glfwSetScrollCallback (m_Window, &GLFWInputBackend::ScrollCallback);
-    glfwSetCursorPosCallback (m_Window, &GLFWInputBackend::CursorPosCallback);
-    glfwSetCharCallback(m_Window, &GLFWInputBackend::CharCallback);
+    RegisterCallbacks();
 
-    // Initialize last mouse position
-    glfwGetCursorPos(m_Window, &m_LastMouseX, &m_LastMouseY);
+    // Initialize last mouse position.
+    if (m_Window)
+        glfwGetCursorPos(m_Window, &m_LastMouseX, &m_LastMouseY);
 }
 
 GLFWInputBackend::~GLFWInputBackend()
 {
-    s_WindowToBackend.erase(m_Window);
+    // m_PlatformWindow and m_CursorService are borrowed from the surface and may already have
+    // been destroyed during engine shutdown.
+    // Do not dereference either pointer here.
+    if (!m_Window)
+        return;
+
+    const auto it = s_WindowToBackend.find(m_Window);
+    if (it != s_WindowToBackend.end() && it->second == this)
+        s_WindowToBackend.erase(it);
 }
 
 void GLFWInputBackend::SetTargetWindow(IPlatformWindow* platformWindow)
 {
-    // 1. If nullptr was passed, untangle our window reference and exit early
     if (!platformWindow)
     {
+        if (m_Window)
+        {
+            const auto it = s_WindowToBackend.find(m_Window);
+            if (it != s_WindowToBackend.end() && it->second == this)
+                s_WindowToBackend.erase(it);
+        }
+
+        m_PlatformWindow = nullptr;
+        m_CursorService = nullptr;
         m_Window = nullptr;
+        m_bHasPendingCursorWarpCallback = false;
+        m_PendingEvents.clear();
         return;
     }
 
-    // 2. Extract the raw native handle safely inside the GLFW implementation boundary
     GLFWwindow* newRawWindow = static_cast<GLFWwindow*>(platformWindow->GetNativeHandle());
     if (!newRawWindow)
-    {
         return;
+
+    if (m_Window && m_Window != newRawWindow)
+    {
+        const auto it = s_WindowToBackend.find(m_Window);
+        if (it != s_WindowToBackend.end() && it->second == this)
+            s_WindowToBackend.erase(it);
     }
 
+    m_PlatformWindow = platformWindow;
     m_Window = newRawWindow;
 
-    // 3. Register tracking state so our static callbacks route events to this backend instance
-    s_WindowToBackend[m_Window] = this;
+    auto* owner = static_cast<GLFWWindow*>(glfwGetWindowUserPointer(m_Window));
+    m_CursorService = owner ? owner->m_CursorController : nullptr;
 
-    // 4. Update core viewport position metrics and flush old events safely
+    s_WindowToBackend[m_Window] = this;
+    RegisterCallbacks();
+
     glfwGetCursorPos(m_Window, &m_LastMouseX, &m_LastMouseY);
+    m_bHasPendingCursorWarpCallback = false;
     m_PendingEvents.clear();
+}
+
+void GLFWInputBackend::RegisterCallbacks()
+{
+    if (!m_Window)
+        return;
+
+    glfwSetKeyCallback(m_Window, &GLFWInputBackend::KeyCallback);
+    glfwSetMouseButtonCallback(m_Window, &GLFWInputBackend::MouseButtonCallback);
+    glfwSetScrollCallback(m_Window, &GLFWInputBackend::ScrollCallback);
+    glfwSetCursorPosCallback(m_Window, &GLFWInputBackend::CursorPosCallback);
+    glfwSetCharCallback(m_Window, &GLFWInputBackend::CharCallback);
 }
 
 void GLFWInputBackend::FetchEvents(std::vector<FRawInputEvent>& outEvents)
 {
-    // glfwPollEvents() is called from the GLFWSurface.
+    // Resolve the platform wrapper lazily in case this backend was created
+    // before GLFWWindow installed itself as the native window user pointer.
+    if (m_Window && (!m_PlatformWindow || !m_CursorService))
+    {
+        auto* owner = static_cast<GLFWWindow*>(glfwGetWindowUserPointer(m_Window));
+        m_PlatformWindow = owner;
+        m_CursorService = owner ? owner->m_CursorController : nullptr;
+    }
 
-    // Poll gamepads every frame (no callbacks in GLFW for them)
+    // glfwPollEvents() is called by GLFWSurface.
+    // Cursor wrapping is handled directly by the normal GLFW cursor-position callback.
     PollGamepads();
 
-    // Move pending events out
     outEvents = std::move(m_PendingEvents);
     m_PendingEvents.clear();
 }
@@ -121,7 +177,9 @@ void GLFWInputBackend::GetMousePosition(float& outX, float& outY)
         outX = outY = 0.0f;
         return;
     }
-    double x, y;
+
+    double x = 0.0;
+    double y = 0.0;
     glfwGetCursorPos(m_Window, &x, &y);
     outX = static_cast<float>(x);
     outY = static_cast<float>(y);
@@ -184,12 +242,12 @@ void GLFWInputBackend::CharCallback(GLFWwindow* window, unsigned int codepoint)
 
 // ---------------------- Instance handlers ----------------------
 
-void GLFWInputBackend::OnKey(int key, int scancode, int action, int mods)
+void GLFWInputBackend::OnKey(int key, int /*scancode*/, int action, int mods)
 {
     if (key == GLFW_KEY_UNKNOWN)
         return;
 
-    EPhysicalInput phys = MapGlfwKeyToEngine(key);
+    const EPhysicalInput phys = MapGlfwKeyToEngine(key);
     if (phys == EPhysicalInput::Unknown)
         return;
 
@@ -211,14 +269,19 @@ void GLFWInputBackend::OnKey(int key, int scancode, int action, int mods)
         ev.value = 0.0f;
     }
     else
+    {
         return;
+    }
 
     m_PendingEvents.push_back(ev);
 }
 
 void GLFWInputBackend::OnMouseButton(int button, int action, int mods)
 {
-    EPhysicalInput phys = MapGlfwMouseButtonToEngine(button);
+    if (!m_Window)
+        return;
+
+    const EPhysicalInput phys = MapGlfwMouseButtonToEngine(button);
     if (phys == EPhysicalInput::Unknown)
         return;
 
@@ -228,9 +291,9 @@ void GLFWInputBackend::OnMouseButton(int button, int action, int mods)
     ev.timestamp = glfwGetTime();
     ev.modifiers = MakeModifiers(mods);
 
-    double x, y;
+    double x = 0.0;
+    double y = 0.0;
     glfwGetCursorPos(m_Window, &x, &y);
-
     ev.positionX = static_cast<float>(x);
     ev.positionY = static_cast<float>(y);
 
@@ -245,14 +308,16 @@ void GLFWInputBackend::OnMouseButton(int button, int action, int mods)
         ev.value = 0.0f;
     }
     else
+    {
         return;
+    }
 
     m_PendingEvents.push_back(ev);
 }
 
 void GLFWInputBackend::OnScroll(double xoffset, double yoffset)
 {
-    if (xoffset == 0.0 && yoffset == 0.0)
+    if (!m_Window || (xoffset == 0.0 && yoffset == 0.0))
         return;
 
     FRawInputEvent ev{};
@@ -263,9 +328,9 @@ void GLFWInputBackend::OnScroll(double xoffset, double yoffset)
     ev.scrollY = static_cast<float>(yoffset);
     ev.modifiers = GetCurrentModifiers(m_Window);
 
-    double x, y;
+    double x = 0.0;
+    double y = 0.0;
     glfwGetCursorPos(m_Window, &x, &y);
-
     ev.positionX = static_cast<float>(x);
     ev.positionY = static_cast<float>(y);
 
@@ -274,21 +339,89 @@ void GLFWInputBackend::OnScroll(double xoffset, double yoffset)
 
 void GLFWInputBackend::OnCursorPos(double xpos, double ypos)
 {
+    if (!m_Window)
+        return;
+
+    // glfwSetCursorPos() may report the new position through this callback.
+    // Consume only the matching synthetic notification;
+    // real movement after the warp is measured from the destination point normally.
+    if (m_bHasPendingCursorWarpCallback)
+    {
+        const bool bIsWarpNotification =
+            std::abs(xpos - m_PendingCursorWarpX) <= 0.5 &&
+            std::abs(ypos - m_PendingCursorWarpY) <= 0.5;
+
+        m_bHasPendingCursorWarpCallback = false;
+        if (bIsWarpNotification)
+        {
+            m_LastMouseX = xpos;
+            m_LastMouseY = ypos;
+            return;
+        }
+    }
+
     const double dx = xpos - m_LastMouseX;
     const double dy = ypos - m_LastMouseY;
+    if (dx == 0.0 && dy == 0.0)
+        return;
 
+    double eventX = xpos;
     m_LastMouseX = xpos;
     m_LastMouseY = ypos;
 
-    if (dx == 0.0 && dy == 0.0)
-        return;
+    const bool bWantsWrapping = m_PlatformWindow && m_CursorService &&
+        m_CursorService->IsScreenEdgeWrappingEnabled(*m_PlatformWindow);
+
+    if (bWantsWrapping && dx != 0.0)
+    {
+        int windowWidth = 0;
+        int windowHeight = 0;
+        glfwGetWindowSize(m_Window, &windowWidth, &windowHeight);
+        (void)windowHeight;
+
+        // Wrap horizontally a couple of logical pixels before the pointer can leave the client area.
+        // Keep the Y coordinate untouched.
+        constexpr double kEdgeInset = 2.0;
+        const double leftEdge = kEdgeInset;
+        const double rightEdge = static_cast<double>(windowWidth) - 1.0 - kEdgeInset;
+        const double usableWidth = rightEdge - leftEdge;
+
+        if (windowWidth > 2 * static_cast<int>(kEdgeInset) + 2 && usableWidth > 0.0)
+        {
+            double wrappedX = xpos;
+            bool bShouldWrap = false;
+
+            if (dx > 0.0 && xpos >= rightEdge)
+            {
+                const double overshoot = std::fmod(std::max(0.0, xpos - rightEdge), usableWidth);
+                wrappedX = leftEdge + overshoot;
+                bShouldWrap = true;
+            }
+            else if (dx < 0.0 && xpos <= leftEdge)
+            {
+                const double overshoot = std::fmod(std::max(0.0, leftEdge - xpos), usableWidth);
+                wrappedX = rightEdge - overshoot;
+                bShouldWrap = true;
+            }
+
+            if (bShouldWrap)
+            {
+                eventX = wrappedX;
+                m_LastMouseX = wrappedX;
+
+                m_PendingCursorWarpX = wrappedX;
+                m_PendingCursorWarpY = ypos;
+                m_bHasPendingCursorWarpCallback = true;
+                glfwSetCursorPos(m_Window, wrappedX, ypos);
+            }
+        }
+    }
 
     FRawInputEvent ev{};
     ev.deviceID = 0;
     ev.type = ERawInputType::MouseMove;
     ev.timestamp = glfwGetTime();
-
-    ev.positionX = static_cast<float>(xpos);
+    ev.positionX = static_cast<float>(eventX);
     ev.positionY = static_cast<float>(ypos);
     ev.deltaX = static_cast<float>(dx);
     ev.deltaY = static_cast<float>(dy);
@@ -442,3 +575,4 @@ void GLFWInputBackend::PollGamepads()
         }
     }
 }
+

@@ -5,8 +5,8 @@
 #include "EditorRuntime.h"
 #include "EditorCore/EditorHost.h"
 #include "Rendering/IPlatformWindow.h"
-
-#include "Silverware/Core/Resources/LayeredResourceProvider.h"
+#include "Rendering/IPlatformSurface.h"
+#include "Rendering/IPlatformCursor.h"
 
 #include <iostream>
 
@@ -62,7 +62,11 @@ void SilverwareEditorApp::OnProjectInitialized(IPlatformWindow* window, ProjectC
 
     m_SilverwareBackend = MakeUnique<SilverwareEditorBackend>();
 
-    if (!m_SilverwareBackend->Initialize(*m_EditorRuntime, m_EditorRuntime->GetInputManager(), *window))
+    if (!m_SilverwareBackend->Initialize(
+            *m_EditorRuntime,
+            m_EditorRuntime->GetInputManager(),
+            *window,
+            &m_EditorRuntime->GetSurface().GetCursorController()))
     {
         std::cerr << "[SilverwareEditorApp]: Backend initialization failed.\n";
         Shutdown();

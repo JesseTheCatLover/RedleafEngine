@@ -41,17 +41,65 @@ void EditorSurfaceAPI::DestroyWindow(const TSharedPtr<IPlatformWindow> &window)
     m_PlatformSurface.DestroyWindow(window);
 }
 
-void EditorSurfaceAPI::SetCursorDisabled()
+IPlatformCursor& EditorSurfaceAPI::GetCursorController()
 {
-    m_PlatformSurface.GetEffectiveInputWindow()->SetCursorDisabled();
+    return *m_PlatformSurface.GetCursorController();
 }
 
-void EditorSurfaceAPI::SetCursorHidden()
+void EditorSurfaceAPI::SetCursorMode(ECursorMode mode)
 {
-    m_PlatformSurface.GetEffectiveInputWindow()->SetCursorHidden();
+    auto window = m_PlatformSurface.GetEffectiveInputWindow();
+    IPlatformCursor* cursorService = m_PlatformSurface.GetCursorController();
+
+    if (!window || !cursorService)
+        return;
+
+    cursorService->SetMode(*window, mode);
 }
 
 void EditorSurfaceAPI::SetCursorVisible()
 {
-    m_PlatformSurface.GetEffectiveInputWindow()->SetCursorVisible();
+    SetCursorMode(ECursorMode::Visible);
+}
+
+void EditorSurfaceAPI::SetCursorHidden()
+{
+    SetCursorMode(ECursorMode::Hidden);
+}
+
+void EditorSurfaceAPI::SetCursorCaptured()
+{
+    SetCursorMode(ECursorMode::Captured);
+}
+
+void EditorSurfaceAPI::SetCursorDisabled()
+{
+    SetCursorMode(ECursorMode::Disabled);
+}
+
+void EditorSurfaceAPI::SetCursorLocked()
+{
+    SetCursorMode(ECursorMode::Locked);
+}
+
+void EditorSurfaceAPI::SetCursorShape(ECursorShape shape)
+{
+    auto window = m_PlatformSurface.GetEffectiveInputWindow();
+    IPlatformCursor* cursorService = m_PlatformSurface.GetCursorController();
+
+    if (!window || !cursorService)
+        return;
+
+    cursorService->SetShape(*window, shape);
+}
+
+bool EditorSurfaceAPI::IsCapturedCursorModeSupported() const
+{
+    auto window = m_PlatformSurface.GetEffectiveInputWindow();
+    IPlatformCursor* cursorService = m_PlatformSurface.GetCursorController();
+
+    if (!window || !cursorService)
+        return false;
+
+    return cursorService->IsCapturedModeSupported(*window);
 }

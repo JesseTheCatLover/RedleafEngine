@@ -68,13 +68,6 @@ public:
     // Native handle (HWND/NSWindow/GLFWwindow/XboxSwapChain/etc.)
     virtual void* GetNativeHandle() const = 0;
 
-    // Cursor control per window (can be no-op for some platforms)
-
-    virtual void SetCursorMode(ECursorMode mode) {}
-    virtual void SetCursorVisible() {}
-    virtual void SetCursorHidden() {}
-    virtual void SetCursorDisabled() {}
-
     // Per-window callbacks
 
     virtual void SetFramebufferResizeCallback(FResizeCallback callback) {}
