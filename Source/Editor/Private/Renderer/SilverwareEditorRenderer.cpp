@@ -33,6 +33,7 @@
 #include "Silverware/UI/Widgets/RangedSliderWidget.h"
 #include "Silverware/UI/Widgets/ScrollViewWidget.h"
 #include "Silverware/UI/Widgets/TextInputWidget.h"
+#include "Silverware/UI/Widgets/TextAreaWidget.h"
 #include "Silverware/UI/Widgets/NumericInputWidget.h"
 
 namespace
@@ -1048,6 +1049,38 @@ namespace
             return nullptr;
 
         return rawWidget;
+    }
+
+    TextAreaWidget* AddTextArea(
+        ContainerWidget& parent,
+        FWidgetLayout layout,
+        std::string hintText)
+    {
+        using namespace Silverware;
+
+        auto widget = Silverware::MakeUnique<TextAreaWidget>();
+        widget->SetLayout(std::move(layout));
+        widget->SetHintText(std::move(hintText));
+
+        TextAreaWidget* rawWidget = widget.get();
+
+        if (!parent.AddChild(Silverware::TUniquePtr<CoreWidget>(widget.release())))
+            return nullptr;
+
+        return rawWidget;
+    }
+
+    std::string FormatTextAreaStatus(const std::string& text)
+    {
+        std::size_t lineCount = 1;
+        for (const char character : text)
+        {
+            if (character == '\n')
+                ++lineCount;
+        }
+
+        return std::to_string(lineCount) + " lines | " +
+               std::to_string(text.size()) + " UTF-8 bytes";
     }
 
     NumericInputWidget* AddNumericInput(
@@ -2360,6 +2393,82 @@ bool SilverwareEditorRenderer::BuildPlaygroundLayout()
     disabledInput->SetText("Unavailable on this platform");
     disabledInput->SetEnabled(false);
 
+    // Multiline text areas.
+    if (!AddText(*m_ButtonPlayground, "MULTILINE TEXT AREAS", "PanelTitle") ||
+        !AddText(*m_ButtonPlayground,
+            "Multiline editing, selection, word wrapping and Silverware-owned scrolling.",
+            "Body"))
+    {
+        return false;
+    }
+
+    FWidgetLayout textAreaLayout;
+    textAreaLayout.width = FLayoutLength::Percent(90.0f);
+    textAreaLayout.height = FLayoutLength::Units(120.0f);
+
+    TextAreaWidget* projectDescriptionArea = AddTextArea(
+        *m_ButtonPlayground,
+        textAreaLayout,
+        "Write a short project description...");
+    if (!projectDescriptionArea)
+        return false;
+
+    projectDescriptionArea->SetText(
+        "RedleafEngine is a modular game engine. \n"
+        "Silverware provides its editor UI framework. This field supports multiline editing and selection.\n"
+        "Each newline remains part of the text model. Long paragraphs wrap when word wrapping is enabled.\n"
+        "The viewport clips the editor's full content. Scrolling is routed through Silverware's ScrollView.\n"
+        "Its scrollbars are Silverware ScrollbarWidgets.");
+
+    TextWidget* textAreaStatusLabel = AddText(
+        *m_ButtonPlayground,
+        FormatTextAreaStatus(projectDescriptionArea->GetText()),
+        "Mono");
+    if (!textAreaStatusLabel ||
+        !AddText(*m_ButtonPlayground,
+            "Try Enter, Ctrl/Cmd+A, Shift+Arrow selection, and the Silverware scrollbars.",
+            "Body"))
+    {
+        return false;
+    }
+
+    m_TextAreaChangedConnection = projectDescriptionArea->OnTextChanged().Connect(
+        [textAreaStatusLabel](FTextChangedEvent& event)
+        {
+            textAreaStatusLabel->SetText(FormatTextAreaStatus(event.newText));
+        });
+
+    m_TextAreaCommittedConnection = projectDescriptionArea->OnTextCommitted().Connect(
+        [](FTextCommittedEvent& event)
+        {
+            std::cout << "[SilverwarePlayground]: Text area committed (focus lost): \""
+                      << event.text << "\"\n";
+        });
+
+    if (!AddText(*m_ButtonPlayground, "WORD WRAP DISABLED", "Kicker") ||
+        !AddText(*m_ButtonPlayground,
+            "Long lines remain on one visual line and use Silverware's horizontal scrollbar.",
+            "Body"))
+    {
+        return false;
+    }
+
+    FWidgetLayout noWrapTextAreaLayout;
+    noWrapTextAreaLayout.width = FLayoutLength::Percent(90.0f);
+    noWrapTextAreaLayout.height = FLayoutLength::Units(88.0f);
+
+    TextAreaWidget* noWrapTextArea = AddTextArea(
+        *m_ButtonPlayground,
+        noWrapTextAreaLayout,
+        "Horizontal scrolling example...");
+    if (!noWrapTextArea)
+        return false;
+
+    noWrapTextArea->SetWordWrapEnabled(false);
+    noWrapTextArea->SetText(
+        "This is one deliberately long line demonstrating horizontal scrolling "
+        "through Silverware's own ScrollView and ScrollbarWidget implementation.");
+
     // Numeric inputs.
     FWidgetLayout numericInputPlaygroundLayout;
     numericInputPlaygroundLayout.width = FLayoutLength::Percent(100.0f);
@@ -2862,7 +2971,7 @@ bool SilverwareEditorRenderer::BuildPlaygroundLayout()
 
     if (!footer ||
         !AddText(*footer, "Primitive Widgets", "Phase3")
-        ||!AddText(*footer, "Numeric Input + Scrubbing", "Mono")
+        ||!AddText(*footer, "TextArea + Numeric Input", "Mono")
         )
     {
         return false;
@@ -2892,6 +3001,9 @@ void SilverwareEditorRenderer::Shutdown()
     m_PrimaryButtonClickConnection.Disconnect();
     m_TextInputChangedConnection.Disconnect();
     m_TextInputCommittedConnection.Disconnect();
+
+    m_TextAreaChangedConnection.Disconnect();
+    m_TextAreaCommittedConnection.Disconnect();
 
     for (auto& connection : m_NumericInputValueChangedConnections)
         connection.Disconnect();
@@ -2930,4 +3042,5 @@ void SilverwareEditorRenderer::Shutdown()
     m_RootWidget.reset();
     m_Backend = nullptr;
 }
+
 

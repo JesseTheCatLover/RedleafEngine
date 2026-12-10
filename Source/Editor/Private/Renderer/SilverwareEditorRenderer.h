@@ -32,6 +32,8 @@ private:
     Silverware::FEventConnection m_ProgressBarValueChangedConnection;
     Silverware::FEventConnection m_TextInputChangedConnection;
     Silverware::FEventConnection m_TextInputCommittedConnection;
+    Silverware::FEventConnection m_TextAreaChangedConnection;
+    Silverware::FEventConnection m_TextAreaCommittedConnection;
     decltype(m_PrimaryButtonClickConnection) m_FontButtonClickConnections[3];
     decltype(m_PrimaryButtonClickConnection) m_CheckboxChangedConnections[2];
     decltype(m_PrimaryButtonClickConnection) m_RadioButtonChangedConnections[4];
