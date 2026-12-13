@@ -35,6 +35,7 @@
 #include "Silverware/UI/Widgets/TextInputWidget.h"
 #include "Silverware/UI/Widgets/TextAreaWidget.h"
 #include "Silverware/UI/Widgets/NumericInputWidget.h"
+#include "Silverware/UI/Widgets/ListViewWidget.h"
 
 namespace
 {
@@ -1068,6 +1069,192 @@ namespace
             return nullptr;
 
         return rawWidget;
+    }
+
+    Silverware::ListViewWidget* AddListView(
+        Silverware::ContainerWidget& parent,
+        Silverware::FWidgetLayout layout)
+    {
+        using namespace Silverware;
+
+        auto widget = Silverware::MakeUnique<ListViewWidget>();
+        widget->SetLayout(std::move(layout));
+
+        ListViewWidget* rawWidget = widget.get();
+        if (!parent.AddChild(Silverware::TUniquePtr<CoreWidget>(widget.release())))
+            return nullptr;
+
+        return rawWidget;
+    }
+
+    struct FPlaygroundAssetRecord
+    {
+        Silverware::FListViewItemID id = Silverware::InvalidListViewItemID;
+        const char* kind = nullptr;
+        const char* name = nullptr;
+        const char* metadata = nullptr;
+        Silverware::FListViewItemOptions options{};
+    };
+
+    const std::vector<FPlaygroundAssetRecord>& GetPlaygroundAssetRecords()
+    {
+        using namespace Silverware;
+
+        static const std::vector<FPlaygroundAssetRecord> records{
+            {1001, "MESH", "SM_Robot.mesh", "Static mesh  |  2.4 MB", {true, true}},
+            {1002, "TEX", "T_Environment.png", "Texture  |  8.1 MB", {true, true}},
+            {1003, "MAT", "M_Chrome.mat", "Material  |  14 parameters", {true, true}},
+            {1004, "SRC", "Player.cpp", "C++ source  |  12.6 KB", {true, true}},
+            {1005, "SCN", "Main.scene", "Scene  |  18 objects", {true, true}},
+            {1006, "ANIM", "Walk.anim", "Animation  |  24 frames", {true, true}},
+            {1007, "SHDR", "PBR.shader", "Shader  |  HLSL", {true, true}},
+            {1008, "DIR", "Materials", "Folder  |  16 assets", {true, true}},
+            {1009, "PREF", "Player.prefab", "Prefab  |  7 components", {true, true}},
+            {1010, "AUDIO", "Ambience.wav", "Audio  |  44.8 MB", {true, true}},
+            {1011, "LOCK", "LegacyAsset.uasset", "Disabled item example", {false, true}},
+            {1012, "INFO", "Readme.txt", "Enabled, but not selectable", {true, false}}
+        };
+
+        return records;
+    }
+
+    const FPlaygroundAssetRecord* FindPlaygroundAssetRecord(
+        Silverware::FListViewItemID id)
+    {
+        for (const FPlaygroundAssetRecord& record : GetPlaygroundAssetRecords())
+            if (record.id == id)
+                return &record;
+
+        return nullptr;
+    }
+
+    class FPlaygroundAssetItemWidget final : public Silverware::ContainerWidget
+    {
+    private:
+        Silverware::TextWidget* m_KindText = nullptr;
+        Silverware::TextWidget* m_NameText = nullptr;
+        Silverware::TextWidget* m_MetadataText = nullptr;
+
+    public:
+        explicit FPlaygroundAssetItemWidget(bool bGridPresentation = false)
+        {
+            using namespace Silverware;
+
+            FContainerLayout rootLayout = MakeContainerLayout(
+                bGridPresentation ? ELayoutDirection::Vertical : ELayoutDirection::Horizontal,
+                bGridPresentation ? 3.0f : 10.0f,
+                EAlignment::Center,
+                EJustification::Start);
+            SetContainerLayout(rootLayout);
+
+            FWidgetLayout kindLayout;
+            kindLayout.width = bGridPresentation
+                ? FLayoutLength::Percent(100.0f)
+                : FLayoutLength::Units(52.0f);
+            kindLayout.height = bGridPresentation
+                ? FLayoutLength::Units(20.0f)
+                : FLayoutLength::Auto();
+            if (bGridPresentation)
+                kindLayout.flexGrow = 0.0f;
+
+            m_KindText = AddText(*this, "ASSET", "ListViewAssetKind");
+            if (m_KindText)
+                m_KindText->SetLayout(kindLayout);
+
+            FWidgetLayout detailsLayout;
+            detailsLayout.width = bGridPresentation
+                ? FLayoutLength::Percent(100.0f)
+                : FLayoutLength::Units(0.0f);
+            detailsLayout.height = FLayoutLength::Auto();
+            detailsLayout.flexGrow = bGridPresentation ? 0.0f : 1.0f;
+            detailsLayout.flexShrink = 1.0f;
+
+            ContainerWidget* details = AddContainer(
+                *this,
+                nullptr,
+                detailsLayout,
+                MakeContainerLayout(
+                    ELayoutDirection::Vertical,
+                    2.0f,
+                    EAlignment::Start,
+                    EJustification::Center));
+
+            if (!details)
+                return;
+
+            m_NameText = AddText(*details, "Asset name", "ListViewAssetName");
+            m_MetadataText = AddText(*details, "Asset metadata", "ListViewAssetMetadata");
+        }
+
+        void Bind(const FPlaygroundAssetRecord& record)
+        {
+            if (m_KindText)
+                m_KindText->SetText(record.kind ? record.kind : "ASSET");
+            if (m_NameText)
+                m_NameText->SetText(record.name ? record.name : "Unnamed asset");
+            if (m_MetadataText)
+                m_MetadataText->SetText(record.metadata ? record.metadata : "");
+        }
+    };
+
+    bool ConfigurePlaygroundAssetList(
+        Silverware::ListViewWidget& listView,
+        bool bGridPresentation)
+    {
+        using namespace Silverware;
+
+        listView.SetSelectionMode(EListViewSelectionMode::Multiple);
+        listView.SetOverscanRows(2);
+        if (bGridPresentation)
+        {
+            listView.SetLayoutMode(EListViewLayoutMode::Grid);
+            listView.SetGridItemSize(FUIInputVector2{132.0f, 76.0f});
+        }
+        else
+        {
+            listView.SetLayoutMode(EListViewLayoutMode::Vertical);
+            listView.SetItemExtent(44.0f);
+        }
+
+        const bool bFactoryConfigured = listView.SetItemWidgetFactory(
+            [bGridPresentation]() -> Silverware::TUniquePtr<CoreWidget>
+            {
+                return Silverware::TUniquePtr<CoreWidget>(
+                    Silverware::MakeUnique<FPlaygroundAssetItemWidget>(bGridPresentation).release());
+            });
+        if (!bFactoryConfigured)
+            return false;
+
+        listView.SetItemWidgetBinder(
+            [](CoreWidget& widget, FListViewItemID id)
+            {
+                auto* presenter = dynamic_cast<FPlaygroundAssetItemWidget*>(&widget);
+                const FPlaygroundAssetRecord* record = FindPlaygroundAssetRecord(id);
+                if (presenter && record)
+                    presenter->Bind(*record);
+            });
+
+        std::vector<FListViewItemDescriptor> descriptors;
+        descriptors.reserve(GetPlaygroundAssetRecords().size());
+        for (const FPlaygroundAssetRecord& record : GetPlaygroundAssetRecords())
+            descriptors.push_back({record.id, record.options});
+
+        return listView.AddItems(descriptors);
+    }
+
+    std::string FormatListViewStatus(const Silverware::ListViewWidget& listView)
+    {
+        std::ostringstream stream;
+        stream << listView.GetSelectedItems().size() << " selected"
+               << "  |  active: ";
+
+        if (listView.GetActiveItem() == Silverware::InvalidListViewItemID)
+            stream << "none";
+        else
+            stream << listView.GetActiveItem();
+
+        stream << "  |  presenters: " << listView.GetPresenterCount();
+        return stream.str();
     }
 
     std::string FormatTextAreaStatus(const std::string& text)
@@ -2728,6 +2915,130 @@ bool SilverwareEditorRenderer::BuildPlaygroundLayout()
 
     readOnlyNumericInput->SetReadOnly(true);
 
+    // List views.
+    FWidgetLayout listViewPlaygroundLayout;
+    listViewPlaygroundLayout.width = FLayoutLength::Percent(100.0f);
+    listViewPlaygroundLayout.height = FLayoutLength::Auto();
+
+    m_ListViewPlayground = AddContainer(
+        *m_ButtonPlayground,
+        nullptr,
+        listViewPlaygroundLayout,
+        MakeContainerLayout(
+            ELayoutDirection::Vertical,
+            8.0f,
+            EAlignment::Start,
+            EJustification::Start));
+
+    if (!m_ListViewPlayground ||
+        !AddText(*m_ListViewPlayground, "LIST VIEW", "PanelTitle") ||
+        !AddText(*m_ListViewPlayground,
+            "Arbitrary item widgets, stable IDs, multi-selection, keyboard navigation and presenter recycling.",
+            "Body"))
+    {
+        return false;
+    }
+
+    FWidgetLayout listViewLayout;
+    listViewLayout.width = FLayoutLength::Percent(94.0f);
+    listViewLayout.height = FLayoutLength::Units(228.0f);
+
+    ListViewWidget* assetListView = AddListView(
+        *m_ListViewPlayground,
+        listViewLayout);
+    if (!assetListView || !ConfigurePlaygroundAssetList(*assetListView, false))
+        return false;
+
+    TextWidget* listViewStatus = AddText(
+        *m_ListViewPlayground,
+        FormatListViewStatus(*assetListView),
+        "Mono");
+    if (!listViewStatus ||
+        !AddText(*m_ListViewPlayground,
+            "Click to select. Ctrl/Cmd-click toggles items; Shift-click selects a range. "
+            "Use arrows, Home/End, Page Up/Down, Ctrl/Cmd+A and Enter. Right-click requests context actions.",
+            "Body"))
+    {
+        return false;
+    }
+
+    const auto refreshListViewStatus = [assetListView, listViewStatus]()
+    {
+        listViewStatus->SetText(FormatListViewStatus(*assetListView));
+    };
+
+    m_ListViewSelectionChangedConnection = assetListView->OnSelectionChanged().Connect(
+        [refreshListViewStatus](FListViewSelectionChangedEvent&)
+        {
+            refreshListViewStatus();
+        });
+    m_ListViewActiveItemChangedConnection = assetListView->OnActiveItemChanged().Connect(
+        [refreshListViewStatus](FListViewActiveItemChangedEvent&)
+        {
+            refreshListViewStatus();
+        });
+
+    m_ListViewItemClickedConnection = assetListView->OnItemClicked().Connect(
+        [](FListViewItemClickedEvent& event)
+        {
+            const FPlaygroundAssetRecord* record = FindPlaygroundAssetRecord(event.item);
+            std::cout << "[SilverwarePlayground]: ListView item clicked: "
+                      << (record && record->name ? record->name : "unknown")
+                      << " (click count " << static_cast<unsigned int>(event.clickCount) << ").\n";
+        });
+
+    m_ListViewItemDoubleClickedConnection = assetListView->OnItemDoubleClicked().Connect(
+        [](FListViewItemDoubleClickedEvent& event)
+        {
+            const FPlaygroundAssetRecord* record = FindPlaygroundAssetRecord(event.item);
+            std::cout << "[SilverwarePlayground]: ListView item double-clicked: "
+                      << (record && record->name ? record->name : "unknown") << ".\n";
+        });
+
+    m_ListViewItemContextRequestedConnection = assetListView->OnItemContextRequested().Connect(
+        [](FListViewItemContextRequestedEvent& event)
+        {
+            const FPlaygroundAssetRecord* record = FindPlaygroundAssetRecord(event.item);
+            std::cout << "[SilverwarePlayground]: ListView context requested for: "
+                      << (record && record->name ? record->name : "empty area") << ".\n";
+        });
+
+    m_ListViewItemActivatedConnection = assetListView->OnItemActivated().Connect(
+        [](FListViewItemActivatedEvent& event)
+        {
+            const FPlaygroundAssetRecord* record = FindPlaygroundAssetRecord(event.item);
+            const char* source = event.source == EListViewActivationSource::DoubleClick
+                ? "double-click"
+                : "keyboard";
+            std::cout << "[SilverwarePlayground]: ListView item activated by " << source << ": "
+                      << (record && record->name ? record->name : "unknown") << ".\n";
+        });
+
+    if (!assetListView->SetSelectedItems({1002, 1004}))
+        return false;
+    (void)assetListView->SetActiveItem(1004);
+    listViewStatus->SetText(FormatListViewStatus(*assetListView));
+
+    if (!AddText(*m_ListViewPlayground, "GRID / TILE PRESENTATION", "Kicker") ||
+        !AddText(*m_ListViewPlayground,
+            "The same item model and presenter factory can be arranged as a grid.",
+            "Body"))
+    {
+        return false;
+    }
+
+    FWidgetLayout gridListViewLayout;
+    gridListViewLayout.width = FLayoutLength::Percent(94.0f);
+    gridListViewLayout.height = FLayoutLength::Units(184.0f);
+
+    ListViewWidget* assetGridView = AddListView(
+        *m_ListViewPlayground,
+        gridListViewLayout);
+    if (!assetGridView || !ConfigurePlaygroundAssetList(*assetGridView, true))
+        return false;
+
+    (void)assetGridView->SetSelectedItem(1001);
+
     // Progress bars.
     FWidgetLayout progressBarPlaygroundLayout;
     progressBarPlaygroundLayout.width = FLayoutLength::Percent(100.0f);
@@ -2971,7 +3282,7 @@ bool SilverwareEditorRenderer::BuildPlaygroundLayout()
 
     if (!footer ||
         !AddText(*footer, "Primitive Widgets", "Phase3")
-        ||!AddText(*footer, "TextArea + Numeric Input", "Mono")
+        ||!AddText(*footer, "TextArea + ListView + Numeric Input", "Mono")
         )
     {
         return false;
@@ -3004,6 +3315,13 @@ void SilverwareEditorRenderer::Shutdown()
 
     m_TextAreaChangedConnection.Disconnect();
     m_TextAreaCommittedConnection.Disconnect();
+
+    m_ListViewSelectionChangedConnection.Disconnect();
+    m_ListViewActiveItemChangedConnection.Disconnect();
+    m_ListViewItemClickedConnection.Disconnect();
+    m_ListViewItemDoubleClickedConnection.Disconnect();
+    m_ListViewItemContextRequestedConnection.Disconnect();
+    m_ListViewItemActivatedConnection.Disconnect();
 
     for (auto& connection : m_NumericInputValueChangedConnections)
         connection.Disconnect();
@@ -3039,8 +3357,7 @@ void SilverwareEditorRenderer::Shutdown()
     m_InteractiveBlockPlayground = nullptr;
     m_ProgressBarPlayground = nullptr;
     m_NumericInputPlayground = nullptr;
+    m_ListViewPlayground = nullptr;
     m_RootWidget.reset();
     m_Backend = nullptr;
 }
-
-

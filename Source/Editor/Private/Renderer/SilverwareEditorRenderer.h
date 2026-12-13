@@ -26,6 +26,7 @@ private:
     Silverware::ContainerWidget* m_InteractiveBlockPlayground = nullptr;
     Silverware::ContainerWidget* m_ProgressBarPlayground = nullptr;
     Silverware::ContainerWidget* m_NumericInputPlayground = nullptr;
+    Silverware::ContainerWidget* m_ListViewPlayground = nullptr;
 
     Silverware::FEventConnection m_PrimaryButtonClickConnection;
     Silverware::FEventConnection m_ProgressBarSliderValueChangedConnection;
@@ -34,6 +35,12 @@ private:
     Silverware::FEventConnection m_TextInputCommittedConnection;
     Silverware::FEventConnection m_TextAreaChangedConnection;
     Silverware::FEventConnection m_TextAreaCommittedConnection;
+    Silverware::FEventConnection m_ListViewSelectionChangedConnection;
+    Silverware::FEventConnection m_ListViewActiveItemChangedConnection;
+    Silverware::FEventConnection m_ListViewItemClickedConnection;
+    Silverware::FEventConnection m_ListViewItemDoubleClickedConnection;
+    Silverware::FEventConnection m_ListViewItemContextRequestedConnection;
+    Silverware::FEventConnection m_ListViewItemActivatedConnection;
     decltype(m_PrimaryButtonClickConnection) m_FontButtonClickConnections[3];
     decltype(m_PrimaryButtonClickConnection) m_CheckboxChangedConnections[2];
     decltype(m_PrimaryButtonClickConnection) m_RadioButtonChangedConnections[4];
