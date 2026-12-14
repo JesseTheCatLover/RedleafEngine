@@ -10,6 +10,7 @@ class SilverwareEditorBackend;
 namespace Silverware
 {
     class ContainerWidget;
+    class ModalWidget;
 }
 
 class SilverwareEditorRenderer
@@ -27,8 +28,14 @@ private:
     Silverware::ContainerWidget* m_ProgressBarPlayground = nullptr;
     Silverware::ContainerWidget* m_NumericInputPlayground = nullptr;
     Silverware::ContainerWidget* m_ListViewPlayground = nullptr;
+    Silverware::ModalWidget* m_Modal = nullptr;
+    Silverware::ModalWidget* m_TransparentModal = nullptr;
 
     Silverware::FEventConnection m_PrimaryButtonClickConnection;
+    Silverware::FEventConnection m_ModalOpenButtonClickConnection;
+    Silverware::FEventConnection m_ModalCloseButtonClickConnection;
+    Silverware::FEventConnection m_TransparentModalOpenButtonClickConnection;
+    Silverware::FEventConnection m_TransparentModalCloseButtonClickConnection;
     Silverware::FEventConnection m_ProgressBarSliderValueChangedConnection;
     Silverware::FEventConnection m_ProgressBarValueChangedConnection;
     Silverware::FEventConnection m_TextInputChangedConnection;

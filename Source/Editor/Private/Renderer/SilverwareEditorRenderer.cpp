@@ -36,6 +36,7 @@
 #include "Silverware/UI/Widgets/TextAreaWidget.h"
 #include "Silverware/UI/Widgets/NumericInputWidget.h"
 #include "Silverware/UI/Widgets/ListViewWidget.h"
+#include "Silverware/UI/Widgets/ModalWidget.h"
 
 namespace
 {
@@ -1610,33 +1611,6 @@ bool SilverwareEditorRenderer::BuildPlaygroundLayout()
         return false;
     }
 
-    FWidgetEffectStyle outlineEffect;
-    outlineEffect.boxOutline = FBoxOutline{
-        FColor{0.28f, 0.72f, 1.0f, 1.0f},
-        2.0f,
-        1.0f,
-        EBorderStyle::Solid
-    };
-
-    FWidgetEffectStyle shadowEffect;
-    shadowEffect.boxShadows = FBoxShadowList{
-        FBoxShadow{
-            FColor{0.05f, 0.45f, 0.95f, 0.55f},
-            0.0f,
-            5.0f,
-            12.0f,
-            1.0f,
-            false
-        }
-    };
-
-    FWidgetEffectStyle blurEffect;
-    blurEffect.filters = FWidgetFilterList{FGaussianBlurFilter{1.5f}};
-
-    FWidgetEffectStyle backdropBlurEffect;
-    backdropBlurEffect.backdropFilters = FWidgetFilterList{FGaussianBlurFilter{2.5f}};
-
-    // Rich-content button.
     if (!AddText(*m_ButtonPlayground, "BUTTONS", "PanelTitle") ||
         !AddText(*m_ButtonPlayground, "Content composition, activation and font switching.", "Body"))
     {
@@ -3264,6 +3238,69 @@ bool SilverwareEditorRenderer::BuildPlaygroundLayout()
     if (!verticalProgressBar)
         return false;
 
+    if (!AddText(*m_ButtonPlayground, "OVERLAYS", "PanelTitle") ||
+        !AddText(*m_ButtonPlayground, "Portal-based modal presentation, backdrop and focus handling.", "Body"))
+    {
+        return false;
+    }
+
+    FWidgetLayout openModalButtonLayout;
+    openModalButtonLayout.width = FLayoutLength::Units(172.0f);
+    openModalButtonLayout.height = FLayoutLength::Units(36.0f);
+
+    openModalButtonLayout.margin.left = FLayoutLength::Units(4.0f);
+    openModalButtonLayout.margin.bottom = FLayoutLength::Units(4.0f);
+
+    ButtonWidget* openModalButton = AddButton(
+        *m_ButtonPlayground,
+        "Secondary",
+        openModalButtonLayout,
+        MakeContainerLayout(
+            ELayoutDirection::Horizontal,
+            8.0f,
+            EAlignment::Center,
+            EJustification::Center));
+
+    if (!openModalButton || !AddText(*openModalButton, "Open modal", "Body"))
+        return false;
+
+    m_ModalOpenButtonClickConnection = openModalButton->OnClick().Connect(
+        [this](FClickEvent& event)
+        {
+            event.MarkHandled();
+
+            if (m_Modal)
+                m_Modal->Open();
+        });
+
+    FWidgetLayout openTransparentModalButtonLayout = openModalButtonLayout;
+    openTransparentModalButtonLayout.width = FLayoutLength::Units(172.0f);
+
+    ButtonWidget* openTransparentModalButton = AddButton(
+        *m_ButtonPlayground,
+        "Secondary",
+        openTransparentModalButtonLayout,
+        MakeContainerLayout(
+            ELayoutDirection::Horizontal,
+            8.0f,
+            EAlignment::Center,
+            EJustification::Center));
+
+    if (!openTransparentModalButton ||
+        !AddText(*openTransparentModalButton, "Open transparent modal", "Body"))
+    {
+        return false;
+    }
+
+    m_TransparentModalOpenButtonClickConnection = openTransparentModalButton->OnClick().Connect(
+        [this](FClickEvent& event)
+        {
+            event.MarkHandled();
+
+            if (m_TransparentModal)
+                m_TransparentModal->Open();
+        });
+
     // Footer.
     FWidgetLayout footerLayout;
     footerLayout.height = FLayoutLength::Units(28.0f);
@@ -3285,6 +3322,191 @@ bool SilverwareEditorRenderer::BuildPlaygroundLayout()
         ||!AddText(*footer, "TextArea + ListView + Numeric Input", "Mono")
         )
     {
+        return false;
+    }
+
+    // Standard modal overlay sample. The modal remains a logical child of the
+    // root while OverlayWidget presents it through the context's overlay mount.
+    auto modal = Silverware::MakeUnique<ModalWidget>();
+
+    FWidgetLayout modalLayout;
+    modalLayout.width = FLayoutLength::Percent(100.0f);
+    modalLayout.height = FLayoutLength::Percent(100.0f);
+    modal->SetLayout(modalLayout);
+    modal->SetContainerLayout(MakeContainerLayout(
+        ELayoutDirection::Vertical,
+        0.0f,
+        EAlignment::Center,
+        EJustification::Center));
+
+    ContainerWidget& modalContent = modal->GetContentHost();
+    modalContent.SetContainerLayout(MakeContainerLayout(
+        ELayoutDirection::Vertical,
+        12.0f,
+        EAlignment::Stretch,
+        EJustification::Start));
+
+    if (!AddText(modalContent, "Modal overlay", "PanelTitle") ||
+        !AddText(
+            modalContent,
+            "This content is rendered through the overlay root, while it remains part of the original widget hierarchy.",
+            "Body") ||
+        !AddText(
+            modalContent,
+            "Outside pointer, scroll and keyboard input are blocked. Press Escape or use the button below to close.",
+            "Muted"))
+    {
+        return false;
+    }
+
+    FWidgetLayout modalActionsLayout;
+    modalActionsLayout.width = FLayoutLength::Percent(100.0f);
+    modalActionsLayout.height = FLayoutLength::Auto();
+
+    ContainerWidget* modalActions = AddContainer(
+        modalContent,
+        "ModalActions",
+        modalActionsLayout,
+        MakeContainerLayout(
+            ELayoutDirection::Horizontal,
+            8.0f,
+            EAlignment::Center,
+            EJustification::End));
+
+    if (!modalActions)
+        return false;
+
+    FWidgetLayout modalActionButtonLayout;
+    modalActionButtonLayout.width = FLayoutLength::Units(104.0f);
+    modalActionButtonLayout.height = FLayoutLength::Units(34.0f);
+
+    ButtonWidget* closeModalButton = AddButton(
+        *modalActions,
+        "Primary",
+        modalActionButtonLayout,
+        MakeContainerLayout(
+            ELayoutDirection::Horizontal,
+            0.0f,
+            EAlignment::Center,
+            EJustification::Center));
+
+    if (!closeModalButton || !AddText(*closeModalButton, "Close", "Body"))
+        return false;
+
+    if (!modal->SetInitialFocus(closeModalButton))
+        return false;
+
+    m_ModalCloseButtonClickConnection = closeModalButton->OnClick().Connect(
+        [this](FClickEvent& event)
+        {
+            event.MarkHandled();
+
+            if (m_Modal)
+                m_Modal->Close();
+        });
+
+    m_Modal = modal.get();
+    if (!m_RootWidget->AddChild(Silverware::TUniquePtr<CoreWidget>(modal.release())))
+    {
+        m_Modal = nullptr;
+        return false;
+    }
+
+    // Transparent modal sample. Its visual backdrop is controlled by the
+    // "transparent" style variant, while its input policies are configured
+    // independently below so this instance can demonstrate scroll pass-through.
+    auto transparentModal = Silverware::MakeUnique<ModalWidget>();
+    transparentModal->SetStyleVariant("transparent");
+
+    FModalBlockingPolicy transparentModalBlockingPolicy;
+    transparentModalBlockingPolicy.pointer = EModalOutsideInputPolicy::Block;
+    transparentModalBlockingPolicy.scroll = EModalOutsideInputPolicy::PassThrough;
+    transparentModalBlockingPolicy.keyboard = EModalOutsideInputPolicy::Block;
+    transparentModal->SetBlockingPolicy(transparentModalBlockingPolicy);
+
+    FWidgetLayout transparentModalLayout;
+    transparentModalLayout.width = FLayoutLength::Percent(100.0f);
+    transparentModalLayout.height = FLayoutLength::Percent(100.0f);
+    transparentModal->SetLayout(transparentModalLayout);
+    transparentModal->SetContainerLayout(MakeContainerLayout(
+        ELayoutDirection::Vertical,
+        0.0f,
+        EAlignment::Center,
+        EJustification::Center));
+
+    ContainerWidget& transparentModalContent = transparentModal->GetContentHost();
+    transparentModalContent.SetContainerLayout(MakeContainerLayout(
+        ELayoutDirection::Vertical,
+        12.0f,
+        EAlignment::Stretch,
+        EJustification::Start));
+
+    if (!AddText(transparentModalContent, "Modal overlay", "PanelTitle") ||
+        !AddText(
+            transparentModalContent,
+            "This content is rendered through the overlay root, while it remains part of the original widget hierarchy.",
+            "Body") ||
+        !AddText(
+            transparentModalContent,
+            "Pointer and keyboard input remain blocked outside. Scroll input passes through to background scroll views.",
+            "Muted"))
+    {
+        return false;
+    }
+
+    FWidgetLayout transparentModalActionsLayout;
+    transparentModalActionsLayout.width = FLayoutLength::Percent(100.0f);
+    transparentModalActionsLayout.height = FLayoutLength::Auto();
+
+    ContainerWidget* transparentModalActions = AddContainer(
+        transparentModalContent,
+        "ModalActions",
+        transparentModalActionsLayout,
+        MakeContainerLayout(
+            ELayoutDirection::Horizontal,
+            8.0f,
+            EAlignment::Center,
+            EJustification::End));
+
+    if (!transparentModalActions)
+        return false;
+
+    FWidgetLayout transparentModalActionButtonLayout;
+    transparentModalActionButtonLayout.width = FLayoutLength::Units(104.0f);
+    transparentModalActionButtonLayout.height = FLayoutLength::Units(34.0f);
+
+    ButtonWidget* closeTransparentModalButton = AddButton(
+        *transparentModalActions,
+        "Secondary",
+        transparentModalActionButtonLayout,
+        MakeContainerLayout(
+            ELayoutDirection::Horizontal,
+            0.0f,
+            EAlignment::Center,
+            EJustification::Center));
+
+    if (!closeTransparentModalButton ||
+        !AddText(*closeTransparentModalButton, "Close", "Body"))
+    {
+        return false;
+    }
+
+    if (!transparentModal->SetInitialFocus(closeTransparentModalButton))
+        return false;
+
+    m_TransparentModalCloseButtonClickConnection = closeTransparentModalButton->OnClick().Connect(
+        [this](FClickEvent& event)
+        {
+            event.MarkHandled();
+
+            if (m_TransparentModal)
+                m_TransparentModal->Close();
+        });
+
+    m_TransparentModal = transparentModal.get();
+    if (!m_RootWidget->AddChild(Silverware::TUniquePtr<CoreWidget>(transparentModal.release())))
+    {
+        m_TransparentModal = nullptr;
         return false;
     }
 
@@ -3310,6 +3532,10 @@ void SilverwareEditorRenderer::Shutdown()
     }
 
     m_PrimaryButtonClickConnection.Disconnect();
+    m_ModalOpenButtonClickConnection.Disconnect();
+    m_ModalCloseButtonClickConnection.Disconnect();
+    m_TransparentModalOpenButtonClickConnection.Disconnect();
+    m_TransparentModalCloseButtonClickConnection.Disconnect();
     m_TextInputChangedConnection.Disconnect();
     m_TextInputCommittedConnection.Disconnect();
 
@@ -3358,6 +3584,8 @@ void SilverwareEditorRenderer::Shutdown()
     m_ProgressBarPlayground = nullptr;
     m_NumericInputPlayground = nullptr;
     m_ListViewPlayground = nullptr;
+    m_Modal = nullptr;
+    m_TransparentModal = nullptr;
     m_RootWidget.reset();
     m_Backend = nullptr;
 }
