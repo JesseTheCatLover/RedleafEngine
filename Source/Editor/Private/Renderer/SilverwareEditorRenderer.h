@@ -48,6 +48,8 @@ private:
     Silverware::FEventConnection m_ListViewItemDoubleClickedConnection;
     Silverware::FEventConnection m_ListViewItemContextRequestedConnection;
     Silverware::FEventConnection m_ListViewItemActivatedConnection;
+    Silverware::FEventConnection m_DropdownSelectionChangedConnection;
+    Silverware::FEventConnection m_ModalDropdownSelectionChangedConnection;
     decltype(m_PrimaryButtonClickConnection) m_FontButtonClickConnections[3];
     decltype(m_PrimaryButtonClickConnection) m_CheckboxChangedConnections[2];
     decltype(m_PrimaryButtonClickConnection) m_RadioButtonChangedConnections[4];

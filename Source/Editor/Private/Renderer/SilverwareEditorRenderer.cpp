@@ -36,7 +36,8 @@
 #include "Silverware/UI/Widgets/TextAreaWidget.h"
 #include "Silverware/UI/Widgets/NumericInputWidget.h"
 #include "Silverware/UI/Widgets/ListViewWidget.h"
-#include "Silverware/UI/Widgets/ModalWidget.h"
+#include "Silverware/UI/Widgets/DropdownWidget.h"
+#include "Silverware/UI/Widgets/Modals/ModalWidget.h"
 
 namespace
 {
@@ -1082,6 +1083,27 @@ namespace
         widget->SetLayout(std::move(layout));
 
         ListViewWidget* rawWidget = widget.get();
+        if (!parent.AddChild(Silverware::TUniquePtr<CoreWidget>(widget.release())))
+            return nullptr;
+
+        return rawWidget;
+    }
+
+    Silverware::DropdownWidget* AddDropdown(
+        Silverware::ContainerWidget& parent,
+        Silverware::FWidgetLayout layout,
+        bool bSearchEnabled,
+        std::string placeholderText,
+        std::string searchHintText)
+    {
+        using namespace Silverware;
+
+        auto widget = Silverware::MakeUnique<DropdownWidget>(bSearchEnabled);
+        widget->SetLayout(std::move(layout));
+        widget->SetPlaceholderText(std::move(placeholderText));
+        widget->SetSearchHintText(std::move(searchHintText));
+
+        DropdownWidget* rawWidget = widget.get();
         if (!parent.AddChild(Silverware::TUniquePtr<CoreWidget>(widget.release())))
             return nullptr;
 
@@ -3013,6 +3035,70 @@ bool SilverwareEditorRenderer::BuildPlaygroundLayout()
 
     (void)assetGridView->SetSelectedItem(1001);
 
+    // Dropdown: non-searchable mode keeps the trigger as a selection display.
+    if (!AddText(*m_ButtonPlayground, "DROPDOWN", "PanelTitle") ||
+        !AddText(*m_ButtonPlayground,
+            "Single selection with an optional inline search input. This instance keeps search disabled.",
+            "Body"))
+    {
+        return false;
+    }
+
+    FWidgetLayout graphicsApiDropdownLayout;
+    graphicsApiDropdownLayout.width = FLayoutLength::Units(260.0f);
+    graphicsApiDropdownLayout.height = FLayoutLength::Units(26.0f);
+
+    DropdownWidget* graphicsApiDropdown = AddDropdown(
+        *m_ButtonPlayground,
+        graphicsApiDropdownLayout,
+        false,
+        "Select graphics API",
+        "Search graphics APIs...");
+    if (!graphicsApiDropdown)
+    {
+        return false;
+    }
+
+    const FDropdownItemID openGLItem = graphicsApiDropdown->AddItem("OpenGL");
+    const FDropdownItemID vulkanItem = graphicsApiDropdown->AddItem("Vulkan");
+    const FDropdownItemID directXItem = graphicsApiDropdown->AddItem("Direct3D 12");
+    const FDropdownItemID metalItem = graphicsApiDropdown->AddItem("Metal");
+    const FDropdownItemID webGPUItem = graphicsApiDropdown->AddItem("WebGPU1");
+    const FDropdownItemID webGPUItem1 = graphicsApiDropdown->AddItem("WebGPU2");
+    const FDropdownItemID webGPUItem2 = graphicsApiDropdown->AddItem("WebGPU3");
+    const FDropdownItemID webGPUItem3 = graphicsApiDropdown->AddItem("WebGPU4");
+    const FDropdownItemID webGPUItem4 = graphicsApiDropdown->AddItem("WebGPU5");
+    const FDropdownItemID legacyItem = graphicsApiDropdown->AddItem(
+        "Legacy renderer (disabled)",
+        FDropdownItemOptions{false});
+
+    if (openGLItem == InvalidDropdownItemID ||
+        vulkanItem == InvalidDropdownItemID ||
+        directXItem == InvalidDropdownItemID ||
+        metalItem == InvalidDropdownItemID ||
+        webGPUItem == InvalidDropdownItemID ||
+        legacyItem == InvalidDropdownItemID ||
+        !graphicsApiDropdown->SetSelectedItem(vulkanItem))
+    {
+        return false;
+    }
+
+    TextWidget* graphicsApiSelectionStatus = AddText(
+        *m_ButtonPlayground,
+        "Selected API: Vulkan",
+        "Mono");
+    if (!graphicsApiSelectionStatus)
+        return false;
+
+    m_DropdownSelectionChangedConnection = graphicsApiDropdown->OnSelectionChanged().Connect(
+        [graphicsApiSelectionStatus](FDropdownSelectionChangedEvent& event)
+        {
+            graphicsApiSelectionStatus->SetText(
+                event.selectedItem == InvalidDropdownItemID
+                    ? "Selected API: none"
+                    : "Selected API: " + event.selectedText);
+        });
+
     // Progress bars.
     FWidgetLayout progressBarPlaygroundLayout;
     progressBarPlaygroundLayout.width = FLayoutLength::Percent(100.0f);
@@ -3319,7 +3405,7 @@ bool SilverwareEditorRenderer::BuildPlaygroundLayout()
 
     if (!footer ||
         !AddText(*footer, "Primitive Widgets", "Phase3")
-        ||!AddText(*footer, "TextArea + ListView + Numeric Input", "Mono")
+        ||!AddText(*footer, "TextArea + ListView + Dropdown + Numeric Input", "Mono")
         )
     {
         return false;
@@ -3354,10 +3440,62 @@ bool SilverwareEditorRenderer::BuildPlaygroundLayout()
         !AddText(
             modalContent,
             "Outside pointer, scroll and keyboard input are blocked. Press Escape or use the button below to close.",
-            "Muted"))
+            "Muted") ||
+        !AddText(modalContent, "SEARCHABLE DROPDOWN", "Kicker") ||
+        !AddText(
+            modalContent,
+            "Open this dropdown to test an anchored popup inside a modal. Try searching for a preset.",
+            "Body"))
     {
         return false;
     }
+
+    FWidgetLayout modalDropdownLayout;
+    modalDropdownLayout.width = FLayoutLength::Percent(100.0f);
+    modalDropdownLayout.height = FLayoutLength::Units(34.0f);
+
+    DropdownWidget* modalQualityDropdown = AddDropdown(
+        modalContent,
+        modalDropdownLayout,
+        true,
+        "Select quality preset",
+        "Search quality presets...");
+    if (!modalQualityDropdown)
+    {
+        return false;
+    }
+
+    const FDropdownItemID performancePreset = modalQualityDropdown->AddItem("Performance");
+    const FDropdownItemID balancedPreset = modalQualityDropdown->AddItem("Balanced");
+    const FDropdownItemID qualityPreset = modalQualityDropdown->AddItem("Quality");
+    const FDropdownItemID ultraPreset = modalQualityDropdown->AddItem("Ultra");
+    const FDropdownItemID cinematicPreset = modalQualityDropdown->AddItem("Cinematic");
+
+    if (performancePreset == InvalidDropdownItemID ||
+        balancedPreset == InvalidDropdownItemID ||
+        qualityPreset == InvalidDropdownItemID ||
+        ultraPreset == InvalidDropdownItemID ||
+        cinematicPreset == InvalidDropdownItemID ||
+        !modalQualityDropdown->SetSelectedItem(balancedPreset))
+    {
+        return false;
+    }
+
+    TextWidget* modalQualityStatus = AddText(
+        modalContent,
+        "Selected preset: Balanced",
+        "Mono");
+    if (!modalQualityStatus)
+        return false;
+
+    m_ModalDropdownSelectionChangedConnection = modalQualityDropdown->OnSelectionChanged().Connect(
+        [modalQualityStatus](FDropdownSelectionChangedEvent& event)
+        {
+            modalQualityStatus->SetText(
+                event.selectedItem == InvalidDropdownItemID
+                    ? "Selected preset: none"
+                    : "Selected preset: " + event.selectedText);
+        });
 
     FWidgetLayout modalActionsLayout;
     modalActionsLayout.width = FLayoutLength::Percent(100.0f);
@@ -3389,6 +3527,8 @@ bool SilverwareEditorRenderer::BuildPlaygroundLayout()
             0.0f,
             EAlignment::Center,
             EJustification::Center));
+
+    closeModalButton->SetEnterKeyActivationEnabled(true);
 
     if (!closeModalButton || !AddText(*closeModalButton, "Close", "Body"))
         return false;
@@ -3548,6 +3688,8 @@ void SilverwareEditorRenderer::Shutdown()
     m_ListViewItemDoubleClickedConnection.Disconnect();
     m_ListViewItemContextRequestedConnection.Disconnect();
     m_ListViewItemActivatedConnection.Disconnect();
+    m_DropdownSelectionChangedConnection.Disconnect();
+    m_ModalDropdownSelectionChangedConnection.Disconnect();
 
     for (auto& connection : m_NumericInputValueChangedConnections)
         connection.Disconnect();
