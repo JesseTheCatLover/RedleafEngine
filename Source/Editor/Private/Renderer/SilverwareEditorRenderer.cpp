@@ -15,6 +15,7 @@
 #include "Silverware/UI/Widgets/TextWidget.h"
 
 #include <cstddef>
+#include <chrono>
 #include <iomanip>
 #include <iostream>
 #include <sstream>
@@ -38,6 +39,7 @@
 #include "Silverware/UI/Widgets/NumericInputWidget.h"
 #include "Silverware/UI/Widgets/ListViewWidget.h"
 #include "Silverware/UI/Widgets/TreeViewWidget.h"
+#include "Silverware/UI/Widgets/TooltipWidget.h"
 #include "Silverware/UI/Widgets/DropdownWidget.h"
 #include "Silverware/UI/Widgets/Modals/ModalWidget.h"
 
@@ -3481,6 +3483,193 @@ bool SilverwareEditorRenderer::BuildPlaygroundLayout()
 
     refreshTreeViewStatus();
 
+    // Tooltips: application-composed content with anchor, pointer and manual presentation.
+    if (!AddText(*m_ButtonPlayground, "TOOLTIPS", "PanelTitle") ||
+        !AddText(*m_ButtonPlayground,
+            "Informational overlays with hover/focus triggers, pointer tracking and explicit control.",
+            "Body"))
+    {
+        return false;
+    }
+
+    const auto makeTooltipSampleRow = [this](const char* description) -> ContainerWidget*
+    {
+        FWidgetLayout rowLayout;
+        rowLayout.width = FLayoutLength::Percent(94.0f);
+        rowLayout.height = FLayoutLength::Units(34.0f);
+
+        ContainerWidget* row = AddContainer(
+            *m_ButtonPlayground,
+            nullptr,
+            rowLayout,
+            MakeContainerLayout(
+                ELayoutDirection::Horizontal,
+                10.0f,
+                EAlignment::Center,
+                EJustification::Start));
+        if (!row || !AddText(*row, description, "Kicker"))
+            return nullptr;
+
+        return row;
+    };
+
+    const auto makeTooltipButton = [](ContainerWidget& parent, const char* label, float width = 168.0f)
+        -> ButtonWidget*
+    {
+        FWidgetLayout buttonLayout;
+        buttonLayout.width = FLayoutLength::Units(width);
+        buttonLayout.height = FLayoutLength::Units(28.0f);
+
+        ButtonWidget* button = AddButton(
+            parent,
+            "Secondary",
+            buttonLayout,
+            MakeContainerLayout(
+                ELayoutDirection::Horizontal,
+                0.0f,
+                EAlignment::Center,
+                EJustification::Center));
+        if (!button || !AddText(*button, label, "Body"))
+            return nullptr;
+
+        return button;
+    };
+
+    const auto makeTooltip = [this](
+        CoreWidget& target,
+        EWidgetPortalPlacement placement,
+        FTooltipTriggerPolicy triggerPolicy,
+        FTooltipTimingPolicy timingPolicy,
+        ETooltipPositionMode positionMode,
+        const char* title,
+        const char* description,
+        const char* detail = nullptr,
+        FUIInputVector2 pointerOffset = {14.0f, 18.0f}) -> TooltipWidget*
+    {
+        auto tooltip = Silverware::MakeUnique<TooltipWidget>();
+        if (!tooltip->SetTarget(&target, placement, {0.0f, 6.0f}))
+            return nullptr;
+
+        tooltip->SetTriggerPolicy(triggerPolicy);
+        tooltip->SetTimingPolicy(timingPolicy);
+        tooltip->SetPositionMode(positionMode);
+        if (!tooltip->SetPointerOffset(pointerOffset))
+            return nullptr;
+
+        if (!AddText(*tooltip, title, "Kicker") ||
+            !AddText(*tooltip, description, "Body") ||
+            (detail && !AddText(*tooltip, detail, "Mono")))
+        {
+            return nullptr;
+        }
+
+        TooltipWidget* rawTooltip = tooltip.get();
+        if (!m_RootWidget->AddChild(Silverware::TUniquePtr<CoreWidget>(tooltip.release())))
+            return nullptr;
+
+        return rawTooltip;
+    };
+
+    // Anchor-relative: responds to both pointer hover and keyboard focus.
+    ContainerWidget* anchorTooltipRow = makeTooltipSampleRow("ANCHOR / HOVER + FOCUS");
+    if (!anchorTooltipRow)
+        return false;
+
+    ButtonWidget* anchorTooltipTarget = makeTooltipButton(*anchorTooltipRow, "Hover or focus me");
+    if (!anchorTooltipTarget)
+        return false;
+
+    if (!makeTooltip(
+            *anchorTooltipTarget,
+            EWidgetPortalPlacement::AboveStart,
+            FTooltipTriggerPolicy{true, true},
+            FTooltipTimingPolicy{std::chrono::milliseconds(450), std::chrono::milliseconds(120)},
+            ETooltipPositionMode::Anchor,
+            "SAVE PROJECT",
+            "Writes the current project state to disk.",
+            "Keyboard shortcut: Ctrl + S"))
+    {
+        return false;
+    }
+
+    // Pointer-relative: follows the active mouse/pen position while hovering the target.
+    ContainerWidget* pointerTooltipRow = makeTooltipSampleRow("POINTER / HOVER");
+    if (!pointerTooltipRow)
+        return false;
+
+    ButtonWidget* pointerTooltipTarget = makeTooltipButton(*pointerTooltipRow, "Follow the pointer");
+    if (!pointerTooltipTarget ||
+        !makeTooltip(
+            *pointerTooltipTarget,
+            EWidgetPortalPlacement::Automatic,
+            FTooltipTriggerPolicy{true, false},
+            FTooltipTimingPolicy{std::chrono::milliseconds(550), std::chrono::milliseconds(140)},
+            ETooltipPositionMode::Pointer,
+            "POINTER POSITIONING",
+            "This tooltip follows the active pointer.",
+            "Offset: 14 x 18 dp",
+            {14.0f, 18.0f}))
+    {
+        return false;
+    }
+
+    // Focus-only: useful for testing keyboard traversal without pointer hover.
+    ContainerWidget* focusTooltipRow = makeTooltipSampleRow("FOCUS ONLY / BELOW END");
+    if (!focusTooltipRow)
+        return false;
+
+    ButtonWidget* focusTooltipTarget = makeTooltipButton(*focusTooltipRow, "Tab to focus");
+    if (!focusTooltipTarget ||
+        !makeTooltip(
+            *focusTooltipTarget,
+            EWidgetPortalPlacement::BelowEnd,
+            FTooltipTriggerPolicy{false, true},
+            FTooltipTimingPolicy{std::chrono::milliseconds(250), std::chrono::milliseconds(100)},
+            ETooltipPositionMode::Anchor,
+            "KEYBOARD FOCUS",
+            "This tooltip appears when its target receives keyboard focus.",
+            "Try Tab and Shift + Tab"))
+    {
+        return false;
+    }
+
+    // Manual: neither hover nor focus opens this tooltip; the buttons own its lifecycle.
+    ContainerWidget* manualTooltipRow = makeTooltipSampleRow("MANUAL / EXPLICIT OPEN + CLOSE");
+    if (!manualTooltipRow)
+        return false;
+
+    ButtonWidget* manualTooltipTarget = makeTooltipButton(*manualTooltipRow, "Manual anchor", 124.0f);
+    ButtonWidget* openManualTooltipButton = makeTooltipButton(*manualTooltipRow, "Open", 70.0f);
+    ButtonWidget* closeManualTooltipButton = makeTooltipButton(*manualTooltipRow, "Close", 70.0f);
+    if (!manualTooltipTarget || !openManualTooltipButton || !closeManualTooltipButton)
+        return false;
+
+    TooltipWidget* manualTooltip = makeTooltip(
+        *manualTooltipTarget,
+        EWidgetPortalPlacement::BelowStart,
+        FTooltipTriggerPolicy{false, false},
+        FTooltipTimingPolicy{std::chrono::milliseconds::zero(), std::chrono::milliseconds::zero()},
+        ETooltipPositionMode::Anchor,
+        "MANUAL TOOLTIP",
+        "This tooltip is controlled explicitly by the playground buttons.",
+        "No hover or focus trigger is active.");
+    if (!manualTooltip)
+        return false;
+
+    manualTooltip->SetDismissalPolicy({false, false});
+    m_TooltipManualOpenConnection = openManualTooltipButton->OnClick().Connect(
+        [manualTooltip](FClickEvent& event)
+        {
+            event.MarkHandled();
+            manualTooltip->Open();
+        });
+    m_TooltipManualCloseConnection = closeManualTooltipButton->OnClick().Connect(
+        [manualTooltip](FClickEvent& event)
+        {
+            event.MarkHandled();
+            manualTooltip->Close();
+        });
+
     // Dropdown: non-searchable mode keeps the trigger as a selection display.
     if (!AddText(*m_ButtonPlayground, "DROPDOWN", "PanelTitle") ||
         !AddText(*m_ButtonPlayground,
@@ -4145,6 +4334,9 @@ void SilverwareEditorRenderer::Shutdown()
     m_TreeViewNodeMovedConnection.Disconnect();
     m_TreeViewExpandAllButtonClickConnection.Disconnect();
     m_TreeViewCollapseAllButtonClickConnection.Disconnect();
+
+    m_TooltipManualOpenConnection.Disconnect();
+    m_TooltipManualCloseConnection.Disconnect();
 
     m_DropdownSelectionChangedConnection.Disconnect();
     m_ModalDropdownSelectionChangedConnection.Disconnect();

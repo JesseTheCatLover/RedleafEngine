@@ -58,6 +58,8 @@ private:
     Silverware::FEventConnection m_TreeViewNodeMovedConnection;
     Silverware::FEventConnection m_TreeViewExpandAllButtonClickConnection;
     Silverware::FEventConnection m_TreeViewCollapseAllButtonClickConnection;
+    Silverware::FEventConnection m_TooltipManualOpenConnection;
+    Silverware::FEventConnection m_TooltipManualCloseConnection;
     Silverware::FEventConnection m_DropdownSelectionChangedConnection;
     Silverware::FEventConnection m_ModalDropdownSelectionChangedConnection;
     decltype(m_PrimaryButtonClickConnection) m_FontButtonClickConnections[3];
