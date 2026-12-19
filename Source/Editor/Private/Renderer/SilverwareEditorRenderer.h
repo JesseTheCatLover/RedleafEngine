@@ -48,6 +48,16 @@ private:
     Silverware::FEventConnection m_ListViewItemDoubleClickedConnection;
     Silverware::FEventConnection m_ListViewItemContextRequestedConnection;
     Silverware::FEventConnection m_ListViewItemActivatedConnection;
+    Silverware::FEventConnection m_TreeViewSelectionChangedConnection;
+    Silverware::FEventConnection m_TreeViewNodeExpandedConnection;
+    Silverware::FEventConnection m_TreeViewNodeClickedConnection;
+    Silverware::FEventConnection m_TreeViewNodeDoubleClickedConnection;
+    Silverware::FEventConnection m_TreeViewDoubleClickExpansionChangedConnection;
+    Silverware::FEventConnection m_TreeViewNodeContextRequestedConnection;
+    Silverware::FEventConnection m_TreeViewNodeActivatedConnection;
+    Silverware::FEventConnection m_TreeViewNodeMovedConnection;
+    Silverware::FEventConnection m_TreeViewExpandAllButtonClickConnection;
+    Silverware::FEventConnection m_TreeViewCollapseAllButtonClickConnection;
     Silverware::FEventConnection m_DropdownSelectionChangedConnection;
     Silverware::FEventConnection m_ModalDropdownSelectionChangedConnection;
     decltype(m_PrimaryButtonClickConnection) m_FontButtonClickConnections[3];

@@ -20,6 +20,7 @@
 #include <sstream>
 #include <string>
 #include <type_traits>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -36,6 +37,7 @@
 #include "Silverware/UI/Widgets/TextAreaWidget.h"
 #include "Silverware/UI/Widgets/NumericInputWidget.h"
 #include "Silverware/UI/Widgets/ListViewWidget.h"
+#include "Silverware/UI/Widgets/TreeViewWidget.h"
 #include "Silverware/UI/Widgets/DropdownWidget.h"
 #include "Silverware/UI/Widgets/Modals/ModalWidget.h"
 
@@ -1277,6 +1279,192 @@ namespace
             stream << listView.GetActiveItem();
 
         stream << "  |  presenters: " << listView.GetPresenterCount();
+        return stream.str();
+    }
+
+    std::unordered_map<Silverware::FTreeViewNodeID, bool>& GetPlaygroundTreeVisibilityStates()
+    {
+        static std::unordered_map<Silverware::FTreeViewNodeID, bool> states;
+        return states;
+    }
+
+    const char* GetTreeNodeKindLabel(std::string_view presentationType)
+    {
+        using namespace Silverware;
+
+        if (presentationType == "Scene")
+            return "SCENE";
+        if (presentationType == "Folder")
+            return "FOLDER";
+        if (presentationType == "Actor")
+            return "ACTOR";
+        if (presentationType == "Component")
+            return "COMP";
+        if (presentationType == "Widget")
+            return "WIDGET";
+        if (presentationType == "Audio")
+            return "AUDIO";
+        return "NODE";
+    }
+
+    class FPlaygroundTreeNodeWidget final : public Silverware::ContainerWidget
+    {
+    private:
+        Silverware::FTreeViewNodeID m_BoundNodeID = Silverware::InvalidTreeViewNodeID;
+        Silverware::TextWidget* m_KindText = nullptr;
+        Silverware::TextWidget* m_NameText = nullptr;
+        Silverware::CheckboxWidget* m_VisibilityCheckbox = nullptr;
+        Silverware::ButtonWidget* m_ActionButton = nullptr;
+        Silverware::FEventConnection m_VisibilityChangedConnection;
+        Silverware::FEventConnection m_ActionClickedConnection;
+        bool m_bBinding = false;
+
+    public:
+        explicit FPlaygroundTreeNodeWidget(const Silverware::FTreeViewNodeContext& context)
+        {
+            using namespace Silverware;
+
+            SetContainerLayout(MakeContainerLayout(
+                ELayoutDirection::Horizontal,
+                8.0f,
+                EAlignment::Center,
+                EJustification::Start));
+
+            FWidgetLayout kindLayout;
+            kindLayout.width = FLayoutLength::Units(62.0f);
+            kindLayout.height = FLayoutLength::Auto();
+            m_KindText = AddText(*this, GetTreeNodeKindLabel(context.presentationType), "ListViewAssetKind");
+            if (m_KindText)
+                m_KindText->SetLayout(kindLayout);
+
+            FWidgetLayout nameLayout;
+            nameLayout.width = FLayoutLength::Units(0.0f);
+            nameLayout.height = FLayoutLength::Auto();
+            nameLayout.flexGrow = 1.0f;
+            nameLayout.flexShrink = 1.0f;
+            m_NameText = AddText(*this, std::string(context.label), "ListViewAssetName");
+            if (m_NameText)
+                m_NameText->SetLayout(nameLayout);
+
+            const bool bHasVisibilityControl =
+                context.presentationType == "Actor" ||
+                context.presentationType == "Component" ||
+                context.presentationType == "Widget";
+            if (bHasVisibilityControl)
+            {
+                auto checkbox = Silverware::MakeUnique<CheckboxWidget>();
+                FWidgetLayout checkboxLayout;
+                checkboxLayout.width = FLayoutLength::Units(18.0f);
+                checkboxLayout.height = FLayoutLength::Units(18.0f);
+                checkbox->SetLayout(checkboxLayout);
+                m_VisibilityCheckbox = checkbox.get();
+
+                if (!AddChild(Silverware::TUniquePtr<CoreWidget>(checkbox.release())))
+                    m_VisibilityCheckbox = nullptr;
+            }
+
+            const bool bHasActionButton =
+                context.presentationType == "Scene" ||
+                context.presentationType == "Actor" ||
+                context.presentationType == "Widget";
+            if (bHasActionButton)
+            {
+                FWidgetLayout actionLayout;
+                actionLayout.width = FLayoutLength::Units(28.0f);
+                actionLayout.height = FLayoutLength::Units(22.0f);
+                m_ActionButton = AddButton(
+                    *this,
+                    nullptr,
+                    actionLayout,
+                    MakeContainerLayout(
+                        ELayoutDirection::Horizontal,
+                        0.0f,
+                        EAlignment::Center,
+                        EJustification::Center));
+
+                if (m_ActionButton)
+                {
+                    (void)AddText(*m_ActionButton, "...", "Mono");
+                    m_ActionClickedConnection = m_ActionButton->OnClick().Connect(
+                        [this](FClickEvent& event)
+                        {
+                            event.MarkHandled();
+                            std::cout << "[SilverwarePlayground]: TreeView node action requested for node "
+                                      << m_BoundNodeID << ".\n";
+                        });
+                }
+            }
+
+            if (m_VisibilityCheckbox)
+            {
+                m_VisibilityChangedConnection = m_VisibilityCheckbox->OnCheckedChanged().Connect(
+                    [this](TValueChangedEvent<bool>& event)
+                    {
+                        if (m_bBinding || m_BoundNodeID == InvalidTreeViewNodeID)
+                            return;
+
+                        GetPlaygroundTreeVisibilityStates()[m_BoundNodeID] = event.newValue;
+                        std::cout << "[SilverwarePlayground]: TreeView node " << m_BoundNodeID
+                                  << " visibility " << (event.newValue ? "enabled" : "disabled") << ".\n";
+                    });
+            }
+        }
+
+        void Bind(const Silverware::FTreeViewNodeContext& context)
+        {
+            using namespace Silverware;
+
+            m_BoundNodeID = context.id;
+            if (m_KindText)
+                m_KindText->SetText(GetTreeNodeKindLabel(context.presentationType));
+            if (m_NameText)
+                m_NameText->SetText(std::string(context.label));
+
+            if (m_VisibilityCheckbox)
+            {
+                auto& states = GetPlaygroundTreeVisibilityStates();
+                const auto [it, inserted] = states.try_emplace(context.id, true);
+                (void)inserted;
+
+                m_bBinding = true;
+                m_VisibilityCheckbox->SetChecked(it->second);
+                m_bBinding = false;
+            }
+        }
+    };
+
+    Silverware::TreeViewWidget* AddTreeView(
+        Silverware::ContainerWidget& parent,
+        Silverware::FWidgetLayout layout)
+    {
+        using namespace Silverware;
+
+        auto widget = Silverware::MakeUnique<TreeViewWidget>();
+        widget->SetLayout(std::move(layout));
+
+        TreeViewWidget* rawWidget = widget.get();
+        if (!parent.AddChild(Silverware::TUniquePtr<CoreWidget>(widget.release())))
+            return nullptr;
+
+        return rawWidget;
+    }
+
+    std::string FormatTreeViewStatus(const Silverware::TreeViewWidget& treeView)
+    {
+        using namespace Silverware;
+
+        std::ostringstream stream;
+        stream << treeView.GetSelectedNodes().size() << " selected"
+               << "  |  active: ";
+
+        const FTreeViewNodeID activeNode = treeView.GetActiveNode();
+        if (activeNode == InvalidTreeViewNodeID)
+            stream << "none";
+        else
+            stream << treeView.GetNodeLabel(activeNode);
+
+        stream << "  |  visible: " << treeView.GetVisibleNodeCount()
+               << "  |  presenters: " << treeView.GetPresenterCount();
         return stream.str();
     }
 
@@ -3035,6 +3223,264 @@ bool SilverwareEditorRenderer::BuildPlaygroundLayout()
 
     (void)assetGridView->SetSelectedItem(1001);
 
+    // Tree view: hierarchical data with application-composed, recycled node content.
+    if (!AddText(*m_ButtonPlayground, "TREE VIEW", "PanelTitle") ||
+        !AddText(*m_ButtonPlayground,
+            "A virtualized hierarchy with custom node compositions, multi-selection and interactive descendants.",
+            "Body"))
+    {
+        return false;
+    }
+
+    ContainerWidget* treeViewControls = AddContainer(
+        *m_ButtonPlayground,
+        nullptr,
+        FWidgetLayout{},
+        MakeContainerLayout(
+            ELayoutDirection::Horizontal,
+            6.0f,
+            EAlignment::Center,
+            EJustification::Start));
+    if (!treeViewControls)
+        return false;
+
+    FWidgetLayout treeViewControlButtonLayout;
+    treeViewControlButtonLayout.width = FLayoutLength::Units(104.0f);
+    treeViewControlButtonLayout.height = FLayoutLength::Units(28.0f);
+
+    ButtonWidget* expandTreeButton = AddButton(
+        *treeViewControls,
+        "Secondary",
+        treeViewControlButtonLayout,
+        MakeContainerLayout(ELayoutDirection::Horizontal, 0.0f, EAlignment::Center, EJustification::Center));
+    ButtonWidget* collapseTreeButton = AddButton(
+        *treeViewControls,
+        "Secondary",
+        treeViewControlButtonLayout,
+        MakeContainerLayout(ELayoutDirection::Horizontal, 0.0f, EAlignment::Center, EJustification::Center));
+    if (!expandTreeButton || !collapseTreeButton ||
+        !AddText(*expandTreeButton, "Expand All", "Body") ||
+        !AddText(*collapseTreeButton, "Collapse All", "Body"))
+    {
+        return false;
+    }
+
+    FWidgetLayout treeDoubleClickOptionLayout;
+    treeDoubleClickOptionLayout.width = FLayoutLength::Percent(94.0f);
+    treeDoubleClickOptionLayout.height = FLayoutLength::Units(26.0f);
+    const FContainerLayout treeDoubleClickOptionContentLayout = MakeContainerLayout(
+        ELayoutDirection::Horizontal,
+        0.0f,
+        EAlignment::Center,
+        EJustification::Start);
+    CheckboxWidget* treeDoubleClickExpansionCheckbox = AddCheckbox(
+        *m_ButtonPlayground,
+        "Double-click toggles node expansion",
+        nullptr,
+        treeDoubleClickOptionLayout,
+        treeDoubleClickOptionContentLayout);
+    if (!treeDoubleClickExpansionCheckbox)
+        return false;
+
+    FWidgetLayout treeViewLayout;
+    treeViewLayout.width = FLayoutLength::Percent(94.0f);
+    treeViewLayout.height = FLayoutLength::Units(268.0f);
+
+    TreeViewWidget* sceneTreeView = AddTreeView(*m_ButtonPlayground, treeViewLayout);
+    if (!sceneTreeView)
+        return false;
+
+    sceneTreeView->SetSelectionMode(EListViewSelectionMode::Multiple);
+    sceneTreeView->SetIndentWidth(18.0f);
+    sceneTreeView->SetItemExtent(28.0f);
+    sceneTreeView->SetOverscanRows(3);
+    sceneTreeView->SetDoubleClickTogglesExpansion(false);
+
+    m_TreeViewDoubleClickExpansionChangedConnection =
+        treeDoubleClickExpansionCheckbox->OnCheckedChanged().Connect(
+            [sceneTreeView](TValueChangedEvent<bool>& event)
+            {
+                sceneTreeView->SetDoubleClickTogglesExpansion(event.newValue);
+            });
+
+    GetPlaygroundTreeVisibilityStates().clear();
+
+    sceneTreeView->SetNodeWidgetFactory(
+        [](const FTreeViewNodeContext& context) -> Silverware::TUniquePtr<ContainerWidget>
+        {
+            return Silverware::TUniquePtr<ContainerWidget>(
+                Silverware::MakeUnique<FPlaygroundTreeNodeWidget>(context).release());
+        });
+    sceneTreeView->SetNodeWidgetBinder(
+        [](ContainerWidget& widget, const FTreeViewNodeContext& context)
+        {
+            auto* nodeWidget = dynamic_cast<FPlaygroundTreeNodeWidget*>(&widget);
+            if (nodeWidget)
+                nodeWidget->Bind(context);
+        });
+
+    constexpr FTreeViewNodeID kMainSceneNode = 2001;
+    constexpr FTreeViewNodeID kEnvironmentNode = 2002;
+    constexpr FTreeViewNodeID kDirectionalLightNode = 2003;
+    constexpr FTreeViewNodeID kSkyAtmosphereNode = 2004;
+    constexpr FTreeViewNodeID kVolumetricFogNode = 2005;
+    constexpr FTreeViewNodeID kPostProcessNode = 2006;
+    constexpr FTreeViewNodeID kGameplayNode = 2007;
+    constexpr FTreeViewNodeID kPlayerNode = 2008;
+    constexpr FTreeViewNodeID kStaticMeshNode = 2009;
+    constexpr FTreeViewNodeID kCharacterMovementNode = 2010;
+    constexpr FTreeViewNodeID kCameraBoomNode = 2011;
+    constexpr FTreeViewNodeID kEnemySpawnerNode = 2012;
+    constexpr FTreeViewNodeID kLevelBoundsNode = 2013;
+    constexpr FTreeViewNodeID kUINode = 2014;
+    constexpr FTreeViewNodeID kMainHUDNode = 2015;
+    constexpr FTreeViewNodeID kPauseMenuNode = 2016;
+    constexpr FTreeViewNodeID kAudioNode = 2017;
+    constexpr FTreeViewNodeID kAmbientSoundNode = 2018;
+
+    if (!sceneTreeView->AddRootNode(
+            FTreeViewNodeDescriptor{kMainSceneNode, "Main Scene", "Scene", {}}) ||
+        !sceneTreeView->AddNode(
+            kMainSceneNode,
+            FTreeViewNodeDescriptor{kEnvironmentNode, "Environment", "Folder", {}}) ||
+        !sceneTreeView->AddNode(
+            kEnvironmentNode,
+            FTreeViewNodeDescriptor{kDirectionalLightNode, "Directional Light", "Actor", {}}) ||
+        !sceneTreeView->AddNode(
+            kEnvironmentNode,
+            FTreeViewNodeDescriptor{kSkyAtmosphereNode, "Sky Atmosphere", "Actor", {}}) ||
+        !sceneTreeView->AddNode(
+            kEnvironmentNode,
+            FTreeViewNodeDescriptor{kVolumetricFogNode, "Volumetric Fog", "Actor", {}}) ||
+        !sceneTreeView->AddNode(
+            kEnvironmentNode,
+            FTreeViewNodeDescriptor{kPostProcessNode, "Post Process Volume", "Actor", {}}) ||
+        !sceneTreeView->AddNode(
+            kMainSceneNode,
+            FTreeViewNodeDescriptor{kGameplayNode, "Gameplay", "Folder", {}}) ||
+        !sceneTreeView->AddNode(
+            kGameplayNode,
+            FTreeViewNodeDescriptor{kPlayerNode, "Player", "Actor", {}}) ||
+        !sceneTreeView->AddNode(
+            kPlayerNode,
+            FTreeViewNodeDescriptor{kStaticMeshNode, "Static Mesh Component", "Component", {}}) ||
+        !sceneTreeView->AddNode(
+            kPlayerNode,
+            FTreeViewNodeDescriptor{kCharacterMovementNode, "Character Movement", "Component", {}}) ||
+        !sceneTreeView->AddNode(
+            kPlayerNode,
+            FTreeViewNodeDescriptor{kCameraBoomNode, "Camera Boom", "Component", {}}) ||
+        !sceneTreeView->AddNode(
+            kGameplayNode,
+            FTreeViewNodeDescriptor{kEnemySpawnerNode, "Enemy Spawner", "Actor", {}}) ||
+        !sceneTreeView->AddNode(
+            kGameplayNode,
+            FTreeViewNodeDescriptor{kLevelBoundsNode, "Level Bounds", "Actor", {}}) ||
+        !sceneTreeView->AddNode(
+            kMainSceneNode,
+            FTreeViewNodeDescriptor{kUINode, "UI", "Folder", {}}) ||
+        !sceneTreeView->AddNode(
+            kUINode,
+            FTreeViewNodeDescriptor{kMainHUDNode, "Main HUD", "Widget", {}}) ||
+        !sceneTreeView->AddNode(
+            kUINode,
+            FTreeViewNodeDescriptor{kPauseMenuNode, "Pause Menu", "Widget", {}}) ||
+        !sceneTreeView->AddNode(
+            kMainSceneNode,
+            FTreeViewNodeDescriptor{kAudioNode, "Audio", "Folder", {}}) ||
+        !sceneTreeView->AddNode(
+            kAudioNode,
+            FTreeViewNodeDescriptor{kAmbientSoundNode, "Ambient Sound", "Actor", {}}))
+    {
+        return false;
+    }
+
+    (void)sceneTreeView->SetNodeExpanded(kMainSceneNode, true);
+    (void)sceneTreeView->SetNodeExpanded(kEnvironmentNode, true);
+    (void)sceneTreeView->SetNodeExpanded(kGameplayNode, true);
+    (void)sceneTreeView->SetNodeExpanded(kPlayerNode, true);
+    (void)sceneTreeView->SetSelectedNodes({kPlayerNode, kCameraBoomNode});
+
+    TextWidget* treeViewStatus = AddText(
+        *m_ButtonPlayground,
+        FormatTreeViewStatus(*sceneTreeView),
+        "Mono");
+    if (!treeViewStatus ||
+        !AddText(*m_ButtonPlayground,
+            "Select rows with click, Ctrl/Cmd-click or Shift-click. Use arrow keys, Home/End and Enter. "
+            "Expand with the expander, or enable double-click expansion above. Checkboxes and the ... buttons "
+            "are application-owned node content.",
+            "Body"))
+    {
+        return false;
+    }
+
+    const auto refreshTreeViewStatus = [sceneTreeView, treeViewStatus]()
+    {
+        treeViewStatus->SetText(FormatTreeViewStatus(*sceneTreeView));
+    };
+
+    m_TreeViewSelectionChangedConnection = sceneTreeView->OnSelectionChanged().Connect(
+        [refreshTreeViewStatus](FTreeViewSelectionChangedEvent&)
+        {
+            refreshTreeViewStatus();
+        });
+    m_TreeViewNodeExpandedConnection = sceneTreeView->OnNodeExpandedChanged().Connect(
+        [sceneTreeView, refreshTreeViewStatus](FTreeViewNodeExpandedEvent& event)
+        {
+            std::cout << "[SilverwarePlayground]: TreeView node " << event.node
+                      << (event.bExpanded ? " expanded" : " collapsed") << ".\n";
+            refreshTreeViewStatus();
+        });
+    m_TreeViewNodeClickedConnection = sceneTreeView->OnNodeClicked().Connect(
+        [](FTreeViewNodeClickedEvent& event)
+        {
+            std::cout << "[SilverwarePlayground]: TreeView node clicked: " << event.node
+                      << " (click count " << static_cast<unsigned int>(event.clickCount) << ").\n";
+        });
+    m_TreeViewNodeDoubleClickedConnection = sceneTreeView->OnNodeDoubleClicked().Connect(
+        [](FTreeViewNodeDoubleClickedEvent& event)
+        {
+            std::cout << "[SilverwarePlayground]: TreeView node double-clicked: " << event.node << ".\n";
+        });
+    m_TreeViewNodeContextRequestedConnection = sceneTreeView->OnNodeContextRequested().Connect(
+        [](FTreeViewNodeContextRequestedEvent& event)
+        {
+            std::cout << "[SilverwarePlayground]: TreeView context requested for node "
+                      << event.node << ".\n";
+        });
+    m_TreeViewNodeActivatedConnection = sceneTreeView->OnNodeActivated().Connect(
+        [](FTreeViewNodeActivatedEvent& event)
+        {
+            const char* source = event.source == EListViewActivationSource::DoubleClick
+                ? "double-click"
+                : "keyboard";
+            std::cout << "[SilverwarePlayground]: TreeView node activated by " << source
+                      << ": " << event.node << ".\n";
+        });
+    m_TreeViewNodeMovedConnection = sceneTreeView->OnNodeMoved().Connect(
+        [refreshTreeViewStatus](FTreeViewNodeMovedEvent& event)
+        {
+            std::cout << "[SilverwarePlayground]: TreeView node moved: " << event.node
+                      << " (" << event.oldIndex << " -> " << event.newIndex << ").\n";
+            refreshTreeViewStatus();
+        });
+
+    m_TreeViewExpandAllButtonClickConnection = expandTreeButton->OnClick().Connect(
+        [sceneTreeView](FClickEvent& event)
+        {
+            event.MarkHandled();
+            sceneTreeView->ExpandAll();
+        });
+    m_TreeViewCollapseAllButtonClickConnection = collapseTreeButton->OnClick().Connect(
+        [sceneTreeView](FClickEvent& event)
+        {
+            event.MarkHandled();
+            sceneTreeView->CollapseAll();
+        });
+
+    refreshTreeViewStatus();
+
     // Dropdown: non-searchable mode keeps the trigger as a selection display.
     if (!AddText(*m_ButtonPlayground, "DROPDOWN", "PanelTitle") ||
         !AddText(*m_ButtonPlayground,
@@ -3688,6 +4134,18 @@ void SilverwareEditorRenderer::Shutdown()
     m_ListViewItemDoubleClickedConnection.Disconnect();
     m_ListViewItemContextRequestedConnection.Disconnect();
     m_ListViewItemActivatedConnection.Disconnect();
+
+    m_TreeViewSelectionChangedConnection.Disconnect();
+    m_TreeViewNodeExpandedConnection.Disconnect();
+    m_TreeViewNodeClickedConnection.Disconnect();
+    m_TreeViewNodeDoubleClickedConnection.Disconnect();
+    m_TreeViewDoubleClickExpansionChangedConnection.Disconnect();
+    m_TreeViewNodeContextRequestedConnection.Disconnect();
+    m_TreeViewNodeActivatedConnection.Disconnect();
+    m_TreeViewNodeMovedConnection.Disconnect();
+    m_TreeViewExpandAllButtonClickConnection.Disconnect();
+    m_TreeViewCollapseAllButtonClickConnection.Disconnect();
+
     m_DropdownSelectionChangedConnection.Disconnect();
     m_ModalDropdownSelectionChangedConnection.Disconnect();
 
