@@ -2,6 +2,8 @@
 
 #pragma once
 
+#include <vector>
+
 #include "Silverware/Core/Events/EventConnection.h"
 #include "Silverware/Memory/SmartPointers.h"
 
@@ -60,6 +62,7 @@ private:
     Silverware::FEventConnection m_TreeViewCollapseAllButtonClickConnection;
     Silverware::FEventConnection m_TooltipManualOpenConnection;
     Silverware::FEventConnection m_TooltipManualCloseConnection;
+    std::vector<Silverware::FEventConnection> m_ContextMenuSampleConnections;
     Silverware::FEventConnection m_DropdownSelectionChangedConnection;
     Silverware::FEventConnection m_ModalDropdownSelectionChangedConnection;
     decltype(m_PrimaryButtonClickConnection) m_FontButtonClickConnections[3];

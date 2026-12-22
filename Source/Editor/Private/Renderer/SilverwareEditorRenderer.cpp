@@ -40,6 +40,8 @@
 #include "Silverware/UI/Widgets/ListViewWidget.h"
 #include "Silverware/UI/Widgets/TreeViewWidget.h"
 #include "Silverware/UI/Widgets/TooltipWidget.h"
+#include "Silverware/UI/Widgets/ContextMenus/ContextMenuWidget.h"
+#include "Silverware/UI/Widgets/ContextMenus/MenuItemWidget.h"
 #include "Silverware/UI/Widgets/DropdownWidget.h"
 #include "Silverware/UI/Widgets/Modals/ModalWidget.h"
 
@@ -1158,14 +1160,30 @@ namespace
     class FPlaygroundAssetItemWidget final : public Silverware::ContainerWidget
     {
     private:
+        Silverware::FListViewItemID m_BoundItemID = Silverware::InvalidListViewItemID;
         Silverware::TextWidget* m_KindText = nullptr;
         Silverware::TextWidget* m_NameText = nullptr;
         Silverware::TextWidget* m_MetadataText = nullptr;
+        Silverware::ListViewWidget* m_OwnerListView = nullptr;
 
     public:
-        explicit FPlaygroundAssetItemWidget(bool bGridPresentation = false)
+        explicit FPlaygroundAssetItemWidget(
+            bool bGridPresentation,
+            Silverware::ContextMenuWidget* singleSelectionMenu,
+            Silverware::ContextMenuWidget* multiSelectionMenu,
+            Silverware::ListViewWidget* ownerListView)
+            : m_OwnerListView(ownerListView)
         {
             using namespace Silverware;
+
+            AssignContextMenu(singleSelectionMenu);
+            SetContextMenuSelector(
+                [ownerListView, singleSelectionMenu, multiSelectionMenu](const FContextMenuRequest&) -> CoreWidget*
+                {
+                    if (ownerListView && ownerListView->GetSelectedItems().size() > 1)
+                        return multiSelectionMenu;
+                    return singleSelectionMenu;
+                });
 
             FContainerLayout rootLayout = MakeContainerLayout(
                 bGridPresentation ? ELayoutDirection::Vertical : ELayoutDirection::Horizontal,
@@ -1213,8 +1231,19 @@ namespace
             m_MetadataText = AddText(*details, "Asset metadata", "ListViewAssetMetadata");
         }
 
+        [[nodiscard]] Silverware::FListViewItemID GetBoundItemID() const noexcept
+        {
+            return m_BoundItemID;
+        }
+
+        [[nodiscard]] Silverware::ListViewWidget* GetOwnerListView() const noexcept
+        {
+            return m_OwnerListView;
+        }
+
         void Bind(const FPlaygroundAssetRecord& record)
         {
+            m_BoundItemID = record.id;
             if (m_KindText)
                 m_KindText->SetText(record.kind ? record.kind : "ASSET");
             if (m_NameText)
@@ -1226,7 +1255,9 @@ namespace
 
     bool ConfigurePlaygroundAssetList(
         Silverware::ListViewWidget& listView,
-        bool bGridPresentation)
+        bool bGridPresentation,
+        Silverware::ContextMenuWidget* singleSelectionMenu,
+        Silverware::ContextMenuWidget* multiSelectionMenu)
     {
         using namespace Silverware;
 
@@ -1244,10 +1275,11 @@ namespace
         }
 
         const bool bFactoryConfigured = listView.SetItemWidgetFactory(
-            [bGridPresentation]() -> Silverware::TUniquePtr<CoreWidget>
+            [bGridPresentation, singleSelectionMenu, multiSelectionMenu, &listView]() -> Silverware::TUniquePtr<CoreWidget>
             {
                 return Silverware::TUniquePtr<CoreWidget>(
-                    Silverware::MakeUnique<FPlaygroundAssetItemWidget>(bGridPresentation).release());
+                    Silverware::MakeUnique<FPlaygroundAssetItemWidget>(
+                        bGridPresentation, singleSelectionMenu, multiSelectionMenu, &listView).release());
             });
         if (!bFactoryConfigured)
             return false;
@@ -1412,6 +1444,11 @@ namespace
             }
         }
 
+        [[nodiscard]] Silverware::FTreeViewNodeID GetBoundNodeID() const noexcept
+        {
+            return m_BoundNodeID;
+        }
+
         void Bind(const Silverware::FTreeViewNodeContext& context)
         {
             using namespace Silverware;
@@ -1449,6 +1486,130 @@ namespace
             return nullptr;
 
         return rawWidget;
+    }
+
+    Silverware::ContextMenuWidget* AddContextMenu(
+        Silverware::ContainerWidget& owner,
+        const char* variant)
+    {
+        using namespace Silverware;
+
+        auto widget = Silverware::MakeUnique<ContextMenuWidget>();
+        if (variant && *variant)
+            widget->SetStyleVariant(variant);
+        widget->SetContainerLayout(MakeContainerLayout(
+            ELayoutDirection::Vertical,
+            4.0f,
+            EAlignment::Stretch,
+            EJustification::Start));
+
+        ContextMenuWidget* rawWidget = widget.get();
+        if (!owner.AddChild(Silverware::TUniquePtr<CoreWidget>(widget.release())))
+            return nullptr;
+
+        return rawWidget;
+    }
+
+    Silverware::TUniquePtr<Silverware::ContextMenuWidget> MakeContextMenu(const char* variant)
+    {
+        using namespace Silverware;
+
+        auto widget = Silverware::MakeUnique<ContextMenuWidget>();
+        if (variant && *variant)
+            widget->SetStyleVariant(variant);
+        widget->SetContainerLayout(MakeContainerLayout(
+            ELayoutDirection::Vertical,
+            4.0f,
+            EAlignment::Stretch,
+            EJustification::Start));
+        return widget;
+    }
+
+    Silverware::MenuItemWidget* AddMenuItem(
+        Silverware::ContainerWidget& parent,
+        const char* label,
+        const char* trailing = nullptr)
+    {
+        using namespace Silverware;
+
+        auto widget = Silverware::MakeUnique<MenuItemWidget>();
+        FWidgetLayout itemLayout;
+        itemLayout.width = FLayoutLength::Percent(100.0f);
+        itemLayout.height = FLayoutLength::Auto();
+        widget->SetLayout(itemLayout);
+        widget->SetContainerLayout(MakeContainerLayout(
+            ELayoutDirection::Horizontal,
+            10.0f,
+            EAlignment::Center,
+            EJustification::SpaceBetween));
+
+        MenuItemWidget* rawWidget = widget.get();
+        if (!parent.AddChild(Silverware::TUniquePtr<CoreWidget>(widget.release())))
+            return nullptr;
+
+        TextWidget* labelWidget = AddText(*rawWidget, label ? label : "Action", "Body");
+        if (!labelWidget)
+            return nullptr;
+
+        FWidgetLayout labelLayout = labelWidget->GetLayout();
+        labelLayout.width = FLayoutLength::Units(0.0f);
+        labelLayout.height = FLayoutLength::Auto();
+        labelLayout.flexGrow = 1.0f;
+        labelLayout.flexShrink = 1.0f;
+        labelWidget->SetLayout(labelLayout);
+
+        if (trailing && *trailing && !AddText(*rawWidget, trailing, "Mono"))
+            return nullptr;
+
+        return rawWidget;
+    }
+
+    Silverware::MenuItemWidget* AddSubmenuItem(
+        Silverware::ContainerWidget& parent,
+        const char* label,
+        Silverware::TUniquePtr<Silverware::ContextMenuWidget>&& submenu,
+        Silverware::ESubmenuOpenTrigger triggers =
+            Silverware::ESubmenuOpenTrigger::Hover |
+            Silverware::ESubmenuOpenTrigger::Click |
+            Silverware::ESubmenuOpenTrigger::Keyboard,
+        Silverware::FSubmenuPlacementConfig placement = {})
+    {
+        using namespace Silverware;
+
+        MenuItemWidget* item = AddMenuItem(parent, label, ">");
+        if (!item || !submenu || !item->AssignSubmenu(std::move(submenu)))
+            return nullptr;
+
+        item->SetSubmenuOpenTriggers(triggers);
+
+        FSubmenuHoverPolicy hoverPolicy;
+        hoverPolicy.openDelay = std::chrono::milliseconds(180);
+        hoverPolicy.closeDelay = std::chrono::milliseconds(260);
+        hoverPolicy.bBridgeHoverToSubmenu = true;
+        item->SetSubmenuHoverPolicy(hoverPolicy);
+
+        if (placement.offset == FUIInputVector2{})
+            placement.offset = {4.0f, 0.0f};
+        if (placement.placement == EWidgetPortalPlacement::Automatic)
+            placement.placement = EWidgetPortalPlacement::RightStart;
+        if (!item->SetSubmenuPlacement(placement))
+            return nullptr;
+
+        return item;
+    }
+
+    Silverware::ContainerWidget* AddContextMenuDivider(Silverware::ContainerWidget& parent)
+    {
+        using namespace Silverware;
+
+        FWidgetLayout dividerLayout;
+        dividerLayout.width = FLayoutLength::Percent(100.0f);
+        dividerLayout.height = FLayoutLength::Units(1.0f);
+        return AddContainer(
+            parent,
+            "ContextMenuDivider",
+            dividerLayout,
+            MakeContainerLayout(ELayoutDirection::Horizontal, 0.0f));
     }
 
     std::string FormatTreeViewStatus(const Silverware::TreeViewWidget& treeView)
@@ -3101,6 +3262,292 @@ bool SilverwareEditorRenderer::BuildPlaygroundLayout()
 
     readOnlyNumericInput->SetReadOnly(true);
 
+    // Context menu surfaces are deliberately distinct: asset actions, multi-selection,
+    // scene hierarchy actions, viewport options and an inspector quick-edit surface.
+    // All menus are application-composed; MenuItemWidget is used only where menu semantics help.
+    ContextMenuWidget* assetSingleContextMenu = AddContextMenu(*m_RootWidget, "PlaygroundContextMenu");
+    ContextMenuWidget* assetMultiContextMenu = AddContextMenu(*m_RootWidget, "PlaygroundContextMenu");
+    ContextMenuWidget* sceneContextMenu = AddContextMenu(*m_RootWidget, "PlaygroundContextMenu");
+    ContextMenuWidget* viewportContextMenu = AddContextMenu(*m_RootWidget, "PlaygroundContextMenu");
+    ContextMenuWidget* inspectorContextMenu = AddContextMenu(*m_RootWidget, "PlaygroundContextMenu");
+    if (!assetSingleContextMenu || !assetMultiContextMenu || !sceneContextMenu ||
+        !viewportContextMenu || !inspectorContextMenu)
+    {
+        return false;
+    }
+
+    TextWidget* assetSingleMenuTitle = AddText(*assetSingleContextMenu, "ASSET ACTIONS", "ContextMenuTitle");
+    TextWidget* assetSingleMenuSummary = AddText(
+        *assetSingleContextMenu,
+        "Selected asset",
+        "ContextMenuDescription");
+    if (!assetSingleMenuTitle || !assetSingleMenuSummary || !AddContextMenuDivider(*assetSingleContextMenu))
+        return false;
+
+    MenuItemWidget* assetOpenItem = AddMenuItem(*assetSingleContextMenu, "Open", "Enter");
+    MenuItemWidget* assetRenameItem = AddMenuItem(*assetSingleContextMenu, "Rename", "F2");
+    MenuItemWidget* assetDuplicateItem = AddMenuItem(*assetSingleContextMenu, "Duplicate", "Ctrl+D");
+    auto assetSendToSubmenu = MakeContextMenu("PlaygroundContextSubmenu");
+    if (!assetSendToSubmenu || !AddText(*assetSendToSubmenu, "SEND TO", "Kicker"))
+        return false;
+    MenuItemWidget* sendToFavoritesItem = AddMenuItem(*assetSendToSubmenu, "Favorites");
+    MenuItemWidget* sendToMaterialsItem = AddMenuItem(*assetSendToSubmenu, "Materials");
+    MenuItemWidget* sendToEnvironmentItem = AddMenuItem(*assetSendToSubmenu, "Environment");
+    FSubmenuPlacementConfig assetSubmenuPlacement;
+    assetSubmenuPlacement.placement = EWidgetPortalPlacement::RightStart;
+    assetSubmenuPlacement.offset = {4.0f, 0.0f};
+    MenuItemWidget* assetSendToItem = AddSubmenuItem(
+        *assetSingleContextMenu,
+        "Add to Collection",
+        std::move(assetSendToSubmenu),
+        ESubmenuOpenTrigger::Hover | ESubmenuOpenTrigger::Keyboard,
+        assetSubmenuPlacement);
+    if (!assetOpenItem || !assetRenameItem || !assetDuplicateItem ||
+        !sendToFavoritesItem || !sendToMaterialsItem || !sendToEnvironmentItem || !assetSendToItem)
+    {
+        return false;
+    }
+
+    TextWidget* assetMultiMenuTitle = AddText(
+        *assetMultiContextMenu,
+        "SELECTION ACTIONS",
+        "ContextMenuTitle");
+    TextWidget* assetMultiMenuSummary = AddText(
+        *assetMultiContextMenu,
+        "Multiple assets selected",
+        "ContextMenuDescription");
+    if (!assetMultiMenuTitle || !assetMultiMenuSummary || !AddContextMenuDivider(*assetMultiContextMenu))
+        return false;
+
+    MenuItemWidget* duplicateAssetsItem = AddMenuItem(*assetMultiContextMenu, "Duplicate Selection");
+    auto assetExportSubmenu = MakeContextMenu("PlaygroundContextSubmenu");
+    if (!assetExportSubmenu || !AddText(*assetExportSubmenu, "EXPORT FORMAT", "Kicker"))
+        return false;
+    MenuItemWidget* exportFbxItem = AddMenuItem(*assetExportSubmenu, "FBX");
+    MenuItemWidget* exportGltfItem = AddMenuItem(*assetExportSubmenu, "glTF 2.0");
+    MenuItemWidget* exportUsdItem = AddMenuItem(*assetExportSubmenu, "USD");
+    MenuItemWidget* exportSelectionItem = AddSubmenuItem(
+        *assetMultiContextMenu,
+        "Export Selection",
+        std::move(assetExportSubmenu),
+        ESubmenuOpenTrigger::Hover | ESubmenuOpenTrigger::Click | ESubmenuOpenTrigger::Keyboard,
+        assetSubmenuPlacement);
+
+    auto assetMoveSubmenu = MakeContextMenu("PlaygroundContextSubmenu");
+    if (!assetMoveSubmenu || !AddText(*assetMoveSubmenu, "DESTINATION", "Kicker"))
+        return false;
+    MenuItemWidget* moveToModelsItem = AddMenuItem(*assetMoveSubmenu, "Models");
+    MenuItemWidget* moveToTexturesItem = AddMenuItem(*assetMoveSubmenu, "Textures");
+    MenuItemWidget* moveToAudioItem = AddMenuItem(*assetMoveSubmenu, "Audio");
+    MenuItemWidget* moveAssetsItem = AddSubmenuItem(
+        *assetMultiContextMenu,
+        "Move to Folder",
+        std::move(assetMoveSubmenu),
+        ESubmenuOpenTrigger::Click | ESubmenuOpenTrigger::Keyboard,
+        assetSubmenuPlacement);
+    MenuItemWidget* deleteAssetsItem = AddMenuItem(*assetMultiContextMenu, "Delete Selection", "Del");
+    if (!duplicateAssetsItem || !exportFbxItem || !exportGltfItem || !exportUsdItem ||
+        !exportSelectionItem || !moveToModelsItem || !moveToTexturesItem || !moveToAudioItem ||
+        !moveAssetsItem || !deleteAssetsItem)
+    {
+        return false;
+    }
+
+    TextWidget* sceneMenuTitle = AddText(*sceneContextMenu, "SCENE NODE", "ContextMenuTitle");
+    TextWidget* sceneMenuSummary = AddText(*sceneContextMenu, "Actions for the current hierarchy selection.", "ContextMenuDescription");
+    if (!sceneMenuTitle || !sceneMenuSummary || !AddContextMenuDivider(*sceneContextMenu))
+        return false;
+
+    MenuItemWidget* focusSceneSelectionItem = AddMenuItem(*sceneContextMenu, "Focus Selection", "F");
+    auto addActorSubmenu = MakeContextMenu("PlaygroundContextSubmenu");
+    if (!addActorSubmenu || !AddText(*addActorSubmenu, "CREATE ACTOR", "Kicker"))
+        return false;
+    MenuItemWidget* addEmptyActorItem = AddMenuItem(*addActorSubmenu, "Empty Actor");
+    MenuItemWidget* addCameraActorItem = AddMenuItem(*addActorSubmenu, "Camera");
+    MenuItemWidget* addLightActorItem = AddMenuItem(*addActorSubmenu, "Point Light");
+    MenuItemWidget* addActorItem = AddSubmenuItem(
+        *sceneContextMenu,
+        "Add Actor",
+        std::move(addActorSubmenu),
+        ESubmenuOpenTrigger::Hover | ESubmenuOpenTrigger::Click | ESubmenuOpenTrigger::Keyboard,
+        assetSubmenuPlacement);
+
+    auto addComponentSubmenu = MakeContextMenu("PlaygroundContextSubmenu");
+    if (!addComponentSubmenu || !AddText(*addComponentSubmenu, "ADD COMPONENT", "Kicker"))
+        return false;
+    MenuItemWidget* addMeshComponentItem = AddMenuItem(*addComponentSubmenu, "Static Mesh");
+    MenuItemWidget* addAudioComponentItem = AddMenuItem(*addComponentSubmenu, "Audio Source");
+    MenuItemWidget* addCameraComponentItem = AddMenuItem(*addComponentSubmenu, "Camera");
+    MenuItemWidget* addComponentItem = AddSubmenuItem(
+        *sceneContextMenu,
+        "Add Component",
+        std::move(addComponentSubmenu),
+        ESubmenuOpenTrigger::Click | ESubmenuOpenTrigger::Keyboard,
+        assetSubmenuPlacement);
+    MenuItemWidget* duplicateSceneNodesItem = AddMenuItem(*sceneContextMenu, "Duplicate Nodes", "Ctrl+D");
+    MenuItemWidget* deleteSceneNodesItem = AddMenuItem(*sceneContextMenu, "Delete Nodes", "Del");
+    if (!focusSceneSelectionItem || !addEmptyActorItem || !addCameraActorItem || !addLightActorItem ||
+        !addActorItem || !addMeshComponentItem || !addAudioComponentItem || !addCameraComponentItem ||
+        !addComponentItem || !duplicateSceneNodesItem || !deleteSceneNodesItem)
+    {
+        return false;
+    }
+
+    TextWidget* viewportMenuTitle = AddText(*viewportContextMenu, "VIEWPORT OPTIONS", "ContextMenuTitle");
+    TextWidget* viewportMenuDescription = AddText(
+        *viewportContextMenu,
+        "Presentation and navigation settings.",
+        "ContextMenuDescription");
+    if (!viewportMenuTitle || !viewportMenuDescription || !AddContextMenuDivider(*viewportContextMenu))
+        return false;
+
+    FWidgetLayout menuCheckboxLayout;
+    menuCheckboxLayout.width = FLayoutLength::Percent(100.0f);
+    menuCheckboxLayout.height = FLayoutLength::Units(26.0f);
+    CheckboxWidget* viewportShowGrid = AddCheckbox(
+        *viewportContextMenu,
+        "Show Grid",
+        nullptr,
+        menuCheckboxLayout,
+        MakeContainerLayout(ELayoutDirection::Horizontal, 0.0f));
+    CheckboxWidget* viewportShowGuides = AddCheckbox(
+        *viewportContextMenu,
+        "Show Camera Guides",
+        nullptr,
+        menuCheckboxLayout,
+        MakeContainerLayout(ELayoutDirection::Horizontal, 0.0f));
+    if (!viewportShowGrid || !viewportShowGuides)
+        return false;
+    viewportShowGrid->SetChecked(true);
+    viewportShowGuides->SetChecked(false);
+
+    auto orientationSubmenu = MakeContextMenu("PlaygroundContextSubmenu");
+    if (!orientationSubmenu || !AddText(*orientationSubmenu, "VIEW ORIENTATION", "Kicker"))
+        return false;
+    MenuItemWidget* perspectiveViewItem = AddMenuItem(*orientationSubmenu, "Perspective");
+    MenuItemWidget* freeCameraViewItem = AddMenuItem(*orientationSubmenu, "Free Camera");
+    auto orthographicSubmenu = MakeContextMenu("PlaygroundContextSubmenu");
+    if (!orthographicSubmenu || !AddText(*orthographicSubmenu, "ORTHOGRAPHIC", "Kicker"))
+        return false;
+    MenuItemWidget* topViewItem = AddMenuItem(*orthographicSubmenu, "Top");
+    MenuItemWidget* frontViewItem = AddMenuItem(*orthographicSubmenu, "Front");
+    MenuItemWidget* rightViewItem = AddMenuItem(*orthographicSubmenu, "Right");
+    MenuItemWidget* orthographicItem = AddSubmenuItem(
+        *orientationSubmenu,
+        "Orthographic",
+        std::move(orthographicSubmenu),
+        ESubmenuOpenTrigger::Hover | ESubmenuOpenTrigger::Keyboard,
+        assetSubmenuPlacement);
+    MenuItemWidget* orientationItem = AddSubmenuItem(
+        *viewportContextMenu,
+        "View Orientation",
+        std::move(orientationSubmenu),
+        ESubmenuOpenTrigger::Hover | ESubmenuOpenTrigger::Click | ESubmenuOpenTrigger::Keyboard,
+        assetSubmenuPlacement);
+
+    auto shadingSubmenu = MakeContextMenu("PlaygroundContextSubmenu");
+    if (!shadingSubmenu || !AddText(*shadingSubmenu, "SHADING MODE", "Kicker"))
+        return false;
+    MenuItemWidget* solidShadingItem = AddMenuItem(*shadingSubmenu, "Solid");
+    MenuItemWidget* materialPreviewItem = AddMenuItem(*shadingSubmenu, "Material Preview");
+    MenuItemWidget* renderedShadingItem = AddMenuItem(*shadingSubmenu, "Rendered");
+    MenuItemWidget* shadingItem = AddSubmenuItem(
+        *viewportContextMenu,
+        "Shading Mode",
+        std::move(shadingSubmenu),
+        ESubmenuOpenTrigger::Click | ESubmenuOpenTrigger::Keyboard,
+        assetSubmenuPlacement);
+    if (!perspectiveViewItem || !freeCameraViewItem || !topViewItem || !frontViewItem || !rightViewItem ||
+        !orthographicItem || !orientationItem || !solidShadingItem || !materialPreviewItem ||
+        !renderedShadingItem || !shadingItem || !AddContextMenuDivider(*viewportContextMenu))
+    {
+        return false;
+    }
+
+    ContainerWidget* viewportSpeedHeader = AddContainer(
+        *viewportContextMenu,
+        nullptr,
+        FWidgetLayout{},
+        MakeContainerLayout(
+            ELayoutDirection::Horizontal,
+            8.0f,
+            EAlignment::Center,
+            EJustification::SpaceBetween));
+    if (!viewportSpeedHeader || !AddText(*viewportSpeedHeader, "Camera Speed", "Body"))
+        return false;
+    TextWidget* viewportSpeedValue = AddText(*viewportSpeedHeader, "1.0x", "Mono");
+    FWidgetLayout viewportSpeedLayout;
+    viewportSpeedLayout.width = FLayoutLength::Percent(100.0f);
+    viewportSpeedLayout.height = FLayoutLength::Units(24.0f);
+    SliderWidget* viewportSpeedSlider = AddSlider(
+        *viewportContextMenu,
+        "Default",
+        viewportSpeedLayout,
+        0.2,
+        4.0,
+        0.1,
+        1.0);
+    MenuItemWidget* frameSelectionItem = AddMenuItem(*viewportContextMenu, "Frame Selection", "F");
+    if (!viewportSpeedValue || !viewportSpeedSlider || !frameSelectionItem)
+        return false;
+
+    TextWidget* inspectorMenuTitle = AddText(*inspectorContextMenu, "INSPECTOR QUICK EDIT", "ContextMenuTitle");
+    TextWidget* inspectorMenuDescription = AddText(
+        *inspectorContextMenu,
+        "A contextual surface can contain real controls, not only commands.",
+        "ContextMenuDescription");
+    if (!inspectorMenuTitle || !inspectorMenuDescription || !AddContextMenuDivider(*inspectorContextMenu) ||
+        !AddText(*inspectorContextMenu, "RENDERING", "Kicker"))
+    {
+        return false;
+    }
+
+    CheckboxWidget* inspectorVisible = AddCheckbox(
+        *inspectorContextMenu,
+        "Visible",
+        nullptr,
+        menuCheckboxLayout,
+        MakeContainerLayout(ELayoutDirection::Horizontal, 0.0f));
+    CheckboxWidget* inspectorCastShadows = AddCheckbox(
+        *inspectorContextMenu,
+        "Cast Shadows",
+        nullptr,
+        menuCheckboxLayout,
+        MakeContainerLayout(ELayoutDirection::Horizontal, 0.0f));
+    if (!inspectorVisible || !inspectorCastShadows)
+        return false;
+    inspectorVisible->SetChecked(true);
+    inspectorCastShadows->SetChecked(true);
+
+    ContainerWidget* inspectorOpacityHeader = AddContainer(
+        *inspectorContextMenu,
+        nullptr,
+        FWidgetLayout{},
+        MakeContainerLayout(
+            ELayoutDirection::Horizontal,
+            8.0f,
+            EAlignment::Center,
+            EJustification::SpaceBetween));
+    if (!inspectorOpacityHeader || !AddText(*inspectorOpacityHeader, "Opacity", "Body"))
+        return false;
+    TextWidget* inspectorOpacityValue = AddText(*inspectorOpacityHeader, "100%", "Mono");
+    FWidgetLayout inspectorOpacityLayout;
+    inspectorOpacityLayout.width = FLayoutLength::Percent(100.0f);
+    inspectorOpacityLayout.height = FLayoutLength::Units(24.0f);
+    SliderWidget* inspectorOpacitySlider = AddSlider(
+        *inspectorContextMenu,
+        "Default",
+        inspectorOpacityLayout,
+        0.0,
+        100.0,
+        1.0,
+        100.0);
+    if (!inspectorOpacityValue || !inspectorOpacitySlider || !AddContextMenuDivider(*inspectorContextMenu))
+        return false;
+    MenuItemWidget* resetInspectorItem = AddMenuItem(*inspectorContextMenu, "Reset Inspector Values");
+    if (!resetInspectorItem)
+        return false;
+
     // List views.
     FWidgetLayout listViewPlaygroundLayout;
     listViewPlaygroundLayout.width = FLayoutLength::Percent(100.0f);
@@ -3132,7 +3579,7 @@ bool SilverwareEditorRenderer::BuildPlaygroundLayout()
     ListViewWidget* assetListView = AddListView(
         *m_ListViewPlayground,
         listViewLayout);
-    if (!assetListView || !ConfigurePlaygroundAssetList(*assetListView, false))
+    if (!assetListView || !ConfigurePlaygroundAssetList(*assetListView, false, assetSingleContextMenu, assetMultiContextMenu))
         return false;
 
     TextWidget* listViewStatus = AddText(
@@ -3142,7 +3589,8 @@ bool SilverwareEditorRenderer::BuildPlaygroundLayout()
     if (!listViewStatus ||
         !AddText(*m_ListViewPlayground,
             "Click to select. Ctrl/Cmd-click toggles items; Shift-click selects a range. "
-            "Use arrows, Home/End, Page Up/Down, Ctrl/Cmd+A and Enter. Right-click requests context actions.",
+            "Right-clicking an already-selected item preserves the selection; right-clicking another item selects it first. "
+            "The context menu acts on the full selection.",
             "Body"))
     {
         return false;
@@ -3220,7 +3668,7 @@ bool SilverwareEditorRenderer::BuildPlaygroundLayout()
     ListViewWidget* assetGridView = AddListView(
         *m_ListViewPlayground,
         gridListViewLayout);
-    if (!assetGridView || !ConfigurePlaygroundAssetList(*assetGridView, true))
+    if (!assetGridView || !ConfigurePlaygroundAssetList(*assetGridView, true, assetSingleContextMenu, assetMultiContextMenu))
         return false;
 
     (void)assetGridView->SetSelectedItem(1001);
@@ -3409,9 +3857,10 @@ bool SilverwareEditorRenderer::BuildPlaygroundLayout()
         "Mono");
     if (!treeViewStatus ||
         !AddText(*m_ButtonPlayground,
-            "Select rows with click, Ctrl/Cmd-click or Shift-click. Use arrow keys, Home/End and Enter. "
-            "Expand with the expander, or enable double-click expansion above. Checkboxes and the ... buttons "
-            "are application-owned node content.",
+            "Select rows with click, Ctrl/Cmd-click or Shift-click. Right-click an already-selected node to preserve "
+            "the group; right-click an unselected node to select it first. Context actions operate on the full selection. "
+            "Use arrow keys, Home/End and Enter. Expand with the expander, "
+            "or enable double-click expansion above. Checkboxes and the ... buttons are application-owned node content.",
             "Body"))
     {
         return false;
@@ -3446,10 +3895,25 @@ bool SilverwareEditorRenderer::BuildPlaygroundLayout()
             std::cout << "[SilverwarePlayground]: TreeView node double-clicked: " << event.node << ".\n";
         });
     m_TreeViewNodeContextRequestedConnection = sceneTreeView->OnNodeContextRequested().Connect(
-        [](FTreeViewNodeContextRequestedEvent& event)
+        [sceneTreeView, sceneContextMenu](FTreeViewNodeContextRequestedEvent& event)
         {
-            std::cout << "[SilverwarePlayground]: TreeView context requested for node "
-                      << event.node << ".\n";
+            // TreeView applies secondary-click selection before dispatching this event.
+            // Open a scene-specific menu with the pointer position and the owning TreeView as context.
+            if (!sceneContextMenu->OpenAt(
+                    event.position,
+                    sceneTreeView,
+                    {},
+                    event.modifiers,
+                    event.pointerID))
+            {
+                std::cout << "[SilverwarePlayground]: Failed to open scene context menu for node "
+                          << event.node << ".\n";
+                return;
+            }
+
+            std::cout << "[SilverwarePlayground]: Scene context menu opened for node "
+                      << event.node << " with " << sceneTreeView->GetSelectedNodes().size()
+                      << " selected node(s).\n";
         });
     m_TreeViewNodeActivatedConnection = sceneTreeView->OnNodeActivated().Connect(
         [](FTreeViewNodeActivatedEvent& event)
@@ -3482,6 +3946,232 @@ bool SilverwareEditorRenderer::BuildPlaygroundLayout()
         });
 
     refreshTreeViewStatus();
+
+    // Context-menu showcase: different menus, different invocation paths and both
+    // semantic menu rows and arbitrary application-composed controls.
+    if (!AddText(*m_ButtonPlayground, "CONTEXT MENU", "PanelTitle") ||
+        !AddText(*m_ButtonPlayground,
+            "Asset items resolve single- or multi-selection menus. Scene nodes have hierarchy actions. "
+            "The launchers below open viewport and inspector menus by ordinary button activation.",
+            "Body"))
+    {
+        return false;
+    }
+
+    FWidgetLayout contextMenuShowcaseLayout;
+    contextMenuShowcaseLayout.width = FLayoutLength::Percent(94.0f);
+    contextMenuShowcaseLayout.height = FLayoutLength::Auto();
+    SetPadding(contextMenuShowcaseLayout, 10.0f, 10.0f, 10.0f, 10.0f);
+    ContainerWidget* contextMenuShowcase = AddContainer(
+        *m_ButtonPlayground,
+        "Card",
+        contextMenuShowcaseLayout,
+        MakeContainerLayout(ELayoutDirection::Vertical, 8.0f));
+    if (!contextMenuShowcase ||
+        !AddText(*contextMenuShowcase, "OPEN A CONTEXTUAL SURFACE", "Kicker") ||
+        !AddText(*contextMenuShowcase,
+            "These are normal buttons: menu invocation is not tied to right-click. "
+            "Each menu has its own composition and submenu behavior.",
+            "Body"))
+    {
+        return false;
+    }
+
+    ContainerWidget* contextMenuLauncherRow = AddContainer(
+        *contextMenuShowcase,
+        nullptr,
+        FWidgetLayout{},
+        MakeContainerLayout(
+            ELayoutDirection::Horizontal,
+            8.0f,
+            EAlignment::Center,
+            EJustification::Start));
+    if (!contextMenuLauncherRow)
+        return false;
+
+    FWidgetLayout contextMenuLauncherLayout;
+    contextMenuLauncherLayout.width = FLayoutLength::Units(128.0f);
+    contextMenuLauncherLayout.height = FLayoutLength::Units(32.0f);
+    ButtonWidget* viewportMenuButton = AddButton(
+        *contextMenuLauncherRow,
+        "Secondary",
+        contextMenuLauncherLayout,
+        MakeContainerLayout(ELayoutDirection::Horizontal, 0.0f, EAlignment::Center, EJustification::Center));
+    ButtonWidget* inspectorMenuButton = AddButton(
+        *contextMenuLauncherRow,
+        "Secondary",
+        contextMenuLauncherLayout,
+        MakeContainerLayout(ELayoutDirection::Horizontal, 0.0f, EAlignment::Center, EJustification::Center));
+    if (!viewportMenuButton || !inspectorMenuButton ||
+        !AddText(*viewportMenuButton, "Viewport", "Body") ||
+        !AddText(*inspectorMenuButton, "Inspector", "Body"))
+    {
+        return false;
+    }
+
+    // Update asset menus from the current ListView selection. This works for both
+    // pointer-driven requests and the explicit ms launcher below.
+    const auto updateAssetMenuContext = [assetListView](
+        FContextMenuOpeningEvent& event,
+        TextWidget* title,
+        TextWidget* summary,
+        const char* singleTitle,
+        const char* multiTitle)
+    {
+        const auto& selectedItems = assetListView->GetSelectedItems();
+        const FListViewItemID activeItem = assetListView->GetActiveItem();
+        const FPlaygroundAssetRecord* activeRecord = FindPlaygroundAssetRecord(activeItem);
+        title->SetText(selectedItems.size() > 1 ? multiTitle : singleTitle);
+
+        std::ostringstream text;
+        text << selectedItems.size() << " selected asset(s)";
+        if (activeRecord && activeRecord->name)
+            text << "  |  active: " << activeRecord->name;
+
+        if (auto* presenter = dynamic_cast<FPlaygroundAssetItemWidget*>(event.invocation.target.Get()))
+        {
+            const FPlaygroundAssetRecord* clickedRecord = FindPlaygroundAssetRecord(presenter->GetBoundItemID());
+            if (clickedRecord && clickedRecord->name)
+                text << "  |  target: " << clickedRecord->name;
+        }
+        summary->SetText(text.str());
+    };
+
+    m_ContextMenuSampleConnections.push_back(assetSingleContextMenu->OnOpening().Connect(
+        [updateAssetMenuContext, assetSingleMenuTitle, assetSingleMenuSummary](FContextMenuOpeningEvent& event)
+        {
+            updateAssetMenuContext(
+                event,
+                assetSingleMenuTitle,
+                assetSingleMenuSummary,
+                "ASSET ACTIONS",
+                "ASSET ACTIONS");
+        }));
+    m_ContextMenuSampleConnections.push_back(assetMultiContextMenu->OnOpening().Connect(
+        [updateAssetMenuContext, assetMultiMenuTitle, assetMultiMenuSummary](FContextMenuOpeningEvent& event)
+        {
+            updateAssetMenuContext(
+                event,
+                assetMultiMenuTitle,
+                assetMultiMenuSummary,
+                "SELECTION ACTIONS",
+                "SELECTION ACTIONS");
+        }));
+
+    m_ContextMenuSampleConnections.push_back(sceneContextMenu->OnOpening().Connect(
+        [sceneTreeView, sceneMenuTitle, sceneMenuSummary](FContextMenuOpeningEvent&)
+        {
+            const auto& selectedNodes = sceneTreeView->GetSelectedNodes();
+            const FTreeViewNodeID activeNode = sceneTreeView->GetActiveNode();
+            sceneMenuTitle->SetText(
+                "SCENE NODE ACTIONS (" + std::to_string(selectedNodes.size()) + ")");
+
+            std::ostringstream text;
+            text << "Active: "
+                 << (activeNode == InvalidTreeViewNodeID
+                     ? std::string("none")
+                     : sceneTreeView->GetNodeLabel(activeNode));
+            sceneMenuSummary->SetText(text.str());
+        }));
+
+    // Keep every sample interaction connected for the renderer lifetime.
+    const auto connectMenuAction = [this](MenuItemWidget* item, const char* description)
+    {
+        if (!item)
+            return;
+        m_ContextMenuSampleConnections.push_back(item->OnTriggered().Connect(
+            [description](FMenuItemTriggeredEvent& event)
+            {
+                event.MarkHandled();
+                std::cout << "[SilverwarePlayground]: Context menu action: "
+                          << (description ? description : "Unknown action") << ".\n";
+            }));
+    };
+
+    connectMenuAction(assetOpenItem, "Open asset");
+    connectMenuAction(assetRenameItem, "Rename asset");
+    connectMenuAction(assetDuplicateItem, "Duplicate asset");
+    connectMenuAction(sendToFavoritesItem, "Add asset to Favorites");
+    connectMenuAction(sendToMaterialsItem, "Add asset to Materials");
+    connectMenuAction(sendToEnvironmentItem, "Add asset to Environment");
+    connectMenuAction(duplicateAssetsItem, "Duplicate selected assets");
+    connectMenuAction(exportFbxItem, "Export selection as FBX");
+    connectMenuAction(exportGltfItem, "Export selection as glTF");
+    connectMenuAction(exportUsdItem, "Export selection as USD");
+    connectMenuAction(moveToModelsItem, "Move selection to Models");
+    connectMenuAction(moveToTexturesItem, "Move selection to Textures");
+    connectMenuAction(moveToAudioItem, "Move selection to Audio");
+    connectMenuAction(deleteAssetsItem, "Delete selected assets");
+
+    connectMenuAction(focusSceneSelectionItem, "Focus scene selection");
+    connectMenuAction(addEmptyActorItem, "Add Empty Actor");
+    connectMenuAction(addCameraActorItem, "Add Camera Actor");
+    connectMenuAction(addLightActorItem, "Add Point Light Actor");
+    connectMenuAction(addMeshComponentItem, "Add Static Mesh Component");
+    connectMenuAction(addAudioComponentItem, "Add Audio Source Component");
+    connectMenuAction(addCameraComponentItem, "Add Camera Component");
+    connectMenuAction(duplicateSceneNodesItem, "Duplicate scene nodes");
+    connectMenuAction(deleteSceneNodesItem, "Delete scene nodes");
+
+    connectMenuAction(perspectiveViewItem, "Set Perspective view");
+    connectMenuAction(freeCameraViewItem, "Set Free Camera view");
+    connectMenuAction(topViewItem, "Set Top view");
+    connectMenuAction(frontViewItem, "Set Front view");
+    connectMenuAction(rightViewItem, "Set Right view");
+    connectMenuAction(solidShadingItem, "Set Solid shading");
+    connectMenuAction(materialPreviewItem, "Set Material Preview shading");
+    connectMenuAction(renderedShadingItem, "Set Rendered shading");
+    connectMenuAction(frameSelectionItem, "Frame viewport selection");
+    connectMenuAction(resetInspectorItem, "Reset inspector values");
+
+    m_ContextMenuSampleConnections.push_back(viewportShowGrid->OnCheckedChanged().Connect(
+        [](TValueChangedEvent<bool>& event)
+        {
+            std::cout << "[SilverwarePlayground]: Viewport grid "
+                      << (event.newValue ? "enabled" : "disabled") << ".\n";
+        }));
+    m_ContextMenuSampleConnections.push_back(viewportShowGuides->OnCheckedChanged().Connect(
+        [](TValueChangedEvent<bool>& event)
+        {
+            std::cout << "[SilverwarePlayground]: Camera guides "
+                      << (event.newValue ? "enabled" : "disabled") << ".\n";
+        }));
+    m_ContextMenuSampleConnections.push_back(viewportSpeedSlider->OnValueChanged().Connect(
+        [viewportSpeedValue](TValueChangedEvent<double>& event)
+        {
+            viewportSpeedValue->SetText(FormatSliderValue(event.newValue, 1, "x"));
+        }));
+    m_ContextMenuSampleConnections.push_back(inspectorVisible->OnCheckedChanged().Connect(
+        [](TValueChangedEvent<bool>& event)
+        {
+            std::cout << "[SilverwarePlayground]: Inspector visibility "
+                      << (event.newValue ? "enabled" : "disabled") << ".\n";
+        }));
+    m_ContextMenuSampleConnections.push_back(inspectorCastShadows->OnCheckedChanged().Connect(
+        [](TValueChangedEvent<bool>& event)
+        {
+            std::cout << "[SilverwarePlayground]: Cast shadows "
+                      << (event.newValue ? "enabled" : "disabled") << ".\n";
+        }));
+    m_ContextMenuSampleConnections.push_back(inspectorOpacitySlider->OnValueChanged().Connect(
+        [inspectorOpacityValue](TValueChangedEvent<double>& event)
+        {
+            inspectorOpacityValue->SetText(FormatSliderValue(event.newValue, 0, "%"));
+        }));
+
+    m_ContextMenuSampleConnections.push_back(viewportMenuButton->OnClick().Connect(
+        [viewportContextMenu, viewportMenuButton](FClickEvent& event)
+        {
+            event.MarkHandled();
+            (void)viewportContextMenu->Open(*viewportMenuButton);
+        }));
+
+    m_ContextMenuSampleConnections.push_back(inspectorMenuButton->OnClick().Connect(
+        [inspectorContextMenu, inspectorMenuButton](FClickEvent& event)
+        {
+            event.MarkHandled();
+            (void)inspectorContextMenu->Open(*inspectorMenuButton);
+        }));
 
     // Tooltips: application-composed content with anchor, pointer and manual presentation.
     if (!AddText(*m_ButtonPlayground, "TOOLTIPS", "PanelTitle") ||
@@ -4337,6 +5027,10 @@ void SilverwareEditorRenderer::Shutdown()
 
     m_TooltipManualOpenConnection.Disconnect();
     m_TooltipManualCloseConnection.Disconnect();
+
+    for (auto& connection : m_ContextMenuSampleConnections)
+        connection.Disconnect();
+    m_ContextMenuSampleConnections.clear();
 
     m_DropdownSelectionChangedConnection.Disconnect();
     m_ModalDropdownSelectionChangedConnection.Disconnect();
