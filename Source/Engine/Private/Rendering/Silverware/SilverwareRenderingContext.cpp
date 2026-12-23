@@ -780,6 +780,9 @@ RShader SilverwareRenderingContext::BuildGradientShader()
         const int REPEATING_CONIC = 5;
 
         const float PI = 3.14159265;
+        const float COLOR_QUANTIZATION_STEP = 1.0 / 255.0;
+        const float DITHER_START = COLOR_QUANTIZATION_STEP * 0.5;
+        const float DITHER_END = COLOR_QUANTIZATION_STEP * 1.5;
 
         uniform int _func;
         uniform vec2 _p;
@@ -793,23 +796,66 @@ RShader SilverwareRenderingContext::BuildGradientShader()
 
         out vec4 finalColor;
 
+        vec4 InterpolatePremultipliedColor(vec4 startColor, vec4 endColor, float blend)
+        {
+            // Avoid premultiplication work for the common opaque/equal-alpha case.
+            if (abs(startColor.a - endColor.a) <= 1e-6)
+            {
+                return vec4(
+                    mix(startColor.rgb, endColor.rgb, blend),
+                    startColor.a);
+            }
+
+            float alpha = mix(startColor.a, endColor.a, blend);
+            vec3 premultipliedRgb = mix(
+                startColor.rgb * startColor.a,
+                endColor.rgb * endColor.a,
+                blend);
+
+            vec3 rgb = alpha > 1e-6
+                ? premultipliedRgb / alpha
+                : vec3(0.0);
+
+            return vec4(rgb, alpha);
+        }
+
         vec4 EvaluateColorStops(float t)
         {
-            vec4 color = _stop_colors[0];
+            if (_num_stops <= 1)
+                return _stop_colors[0];
 
             for (int i = 1; i < MAX_NUM_STOPS; ++i)
             {
                 if (i >= _num_stops)
                     break;
 
-                float start = _stop_positions[i - 1];
                 float end = _stop_positions[i];
-                float blend = smoothstep(start, end, t);
 
-                color = mix(color, _stop_colors[i], blend);
+                if (t <= end || i == _num_stops - 1)
+                {
+                    float start = _stop_positions[i - 1];
+                    float interval = end - start;
+
+                    // A zero-length interval represents an intentional hard color transition.
+                    float blend = interval > 1e-6
+                        ? clamp((t - start) / interval, 0.0, 1.0)
+                        : step(end, t);
+
+                    return InterpolatePremultipliedColor(
+                        _stop_colors[i - 1],
+                        _stop_colors[i],
+                        blend);
+                }
             }
 
-            return color;
+            return _stop_colors[_num_stops - 1];
+        }
+
+        float InterleavedGradientNoise(vec2 pixelPosition)
+        {
+            // Stable screen-space noise: no texture fetch and no frame-to-frame flicker.
+            return fract(52.9829189 * fract(
+                dot(pixelPosition, vec2(0.06711056, 0.00583715))));
         }
 
         void main()
@@ -860,7 +906,37 @@ RShader SilverwareRenderingContext::BuildGradientShader()
                     t = start + mod(mod(t - start, period) + period, period);
             }
 
-            finalColor = fragColor * EvaluateColorStops(t);
+            vec4 gradientColor = fragColor * EvaluateColorStops(t);
+
+            // Dither only when the gradient changes by less than roughly one 8-bit
+            // color step per pixel. Steeper gradients do not need quantization noise.
+            vec3 deltaX = abs(dFdx(gradientColor.rgb));
+            vec3 deltaY = abs(dFdy(gradientColor.rgb));
+            vec3 pixelDelta = max(deltaX, deltaY);
+            float maxPixelDelta = max(pixelDelta.r, max(pixelDelta.g, pixelDelta.b));
+
+            // Source-over blending attenuates RGB noise by source alpha. Account for
+            // that attenuation while keeping translucent gradients from becoming noisy.
+            float alpha = clamp(gradientColor.a, 0.0, 1.0);
+            float visiblePixelDelta = maxPixelDelta * alpha;
+            float ditherStrength = 1.0 - smoothstep(
+                DITHER_START,
+                DITHER_END,
+                visiblePixelDelta);
+            ditherStrength *= step(1e-6, visiblePixelDelta);
+
+            if (ditherStrength > 0.001)
+            {
+                float noise = InterleavedGradientNoise(gl_FragCoord.xy) - 0.5;
+                float alphaCompensation = min(1.0 / max(alpha, 0.25), 4.0);
+                float dither = noise * COLOR_QUANTIZATION_STEP *
+                    ditherStrength * alphaCompensation;
+
+                // Keep alpha untouched; dithering opacity can create visible edge noise.
+                gradientColor.rgb += vec3(dither);
+            }
+
+            finalColor = gradientColor;
         }
     )";
 
