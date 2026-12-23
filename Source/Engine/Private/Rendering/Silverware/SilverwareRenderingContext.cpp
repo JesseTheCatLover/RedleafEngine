@@ -779,14 +779,19 @@ RShader SilverwareRenderingContext::BuildGradientShader()
         const int REPEATING_RADIAL = 4;
         const int REPEATING_CONIC = 5;
 
+        const int INTERPOLATION_LINEAR = 0;
+        const int INTERPOLATION_SMOOTHSTEP = 1;
+
         const float PI = 3.14159265;
         const float COLOR_QUANTIZATION_STEP = 1.0 / 255.0;
         const float DITHER_START = COLOR_QUANTIZATION_STEP * 0.5;
         const float DITHER_END = COLOR_QUANTIZATION_STEP * 1.5;
 
         uniform int _func;
+        uniform int _interpolation;
         uniform vec2 _p;
         uniform vec2 _v;
+        uniform vec2 _coordinate_scale;
         uniform vec4 _stop_colors[MAX_NUM_STOPS];
         uniform float _stop_positions[MAX_NUM_STOPS];
         uniform int _num_stops;
@@ -837,9 +842,13 @@ RShader SilverwareRenderingContext::BuildGradientShader()
                     float interval = end - start;
 
                     // A zero-length interval represents an intentional hard color transition.
-                    float blend = interval > 1e-6
+                    float linearBlend = interval > 1e-6
                         ? clamp((t - start) / interval, 0.0, 1.0)
                         : step(end, t);
+
+                    float blend = linearBlend;
+                    if (_interpolation == INTERPOLATION_SMOOTHSTEP)
+                        blend = linearBlend * linearBlend * (3.0 - 2.0 * linearBlend);
 
                     return InterpolatePremultipliedColor(
                         _stop_colors[i - 1],
@@ -887,7 +896,7 @@ RShader SilverwareRenderingContext::BuildGradientShader()
                     _v.y,  _v.x
                 );
 
-                vec2 offset = rotation * (fragTexCoord - _p);
+                vec2 offset = rotation * ((fragTexCoord - _p) * _coordinate_scale);
                 t = 0.5 + atan(-offset.x, offset.y) / (2.0 * PI);
             }
 
