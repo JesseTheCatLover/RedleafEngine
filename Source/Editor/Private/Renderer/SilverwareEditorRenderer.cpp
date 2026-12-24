@@ -40,8 +40,9 @@
 #include "Silverware/UI/Widgets/ListViewWidget.h"
 #include "Silverware/UI/Widgets/TreeViewWidget.h"
 #include "Silverware/UI/Widgets/TooltipWidget.h"
-#include "Silverware/UI/Widgets/ContextMenus/ContextMenuWidget.h"
-#include "Silverware/UI/Widgets/ContextMenus/MenuItemWidget.h"
+#include "Silverware/UI/Widgets/ContextMenuWidget.h"
+#include "Silverware/UI/Widgets/MenuItemWidget.h"
+#include "Silverware/UI/Widgets/MenuBarWidget.h"
 #include "Silverware/UI/Widgets/DropdownWidget.h"
 #include "Silverware/UI/Widgets/Modals/ModalWidget.h"
 
@@ -1565,7 +1566,7 @@ namespace
     }
 
     Silverware::MenuItemWidget* AddSubmenuItem(
-        Silverware::ContainerWidget& parent,
+        Silverware::ContextMenuWidget& parent,
         const char* label,
         Silverware::TUniquePtr<Silverware::ContextMenuWidget>&& submenu,
         Silverware::ESubmenuOpenTrigger triggers =
@@ -1577,7 +1578,7 @@ namespace
         using namespace Silverware;
 
         MenuItemWidget* item = AddMenuItem(parent, label, ">");
-        if (!item || !submenu || !item->AssignSubmenu(std::move(submenu)))
+        if (!item || !submenu || !parent.AssignSubmenu(*item, std::move(submenu)))
             return nullptr;
 
         item->SetSubmenuOpenTriggers(triggers);
@@ -1596,6 +1597,53 @@ namespace
             return nullptr;
 
         return item;
+    }
+
+    Silverware::MenuItemWidget* AddMenuBarMenu(
+        Silverware::MenuBarWidget& menuBar,
+        const char* label,
+        Silverware::TUniquePtr<Silverware::ContextMenuWidget>&& menu)
+    {
+        using namespace Silverware;
+
+        if (!menu)
+            return nullptr;
+
+        auto item = Silverware::MakeUnique<MenuItemWidget>();
+        FWidgetLayout itemLayout;
+        itemLayout.width = FLayoutLength::Auto();
+        itemLayout.height = FLayoutLength::Auto();
+        item->SetLayout(itemLayout);
+        item->SetContainerLayout(MakeContainerLayout(
+            ELayoutDirection::Horizontal,
+            0.0f,
+            EAlignment::Center,
+            EJustification::Center));
+
+        MenuItemWidget* rawItem = item.get();
+        if (!AddText(*rawItem, label ? label : "Menu", "MenuBarItemLabel"))
+            return nullptr;
+
+        if (!menuBar.AddItem(std::move(item)) || !menuBar.AssignMenu(*rawItem, std::move(menu)))
+            return nullptr;
+
+        return rawItem;
+    }
+
+    void ConnectMenuBarAction(
+        Silverware::MenuItemWidget* item,
+        const char* actionName,
+        std::vector<Silverware::FEventConnection>& connections)
+    {
+        if (!item)
+            return;
+
+        const std::string name = actionName ? actionName : "Unnamed action";
+        connections.push_back(item->OnTriggered().Connect(
+            [name](Silverware::FMenuItemTriggeredEvent&)
+            {
+                std::cout << "[SilverwarePlayground]: Menu command requested: " << name << ".\n";
+            }));
     }
 
     Silverware::ContainerWidget* AddContextMenuDivider(Silverware::ContainerWidget& parent)
@@ -1857,13 +1905,162 @@ bool SilverwareEditorRenderer::BuildPlaygroundLayout()
     m_RootWidget->SetContainerLayout(MakeContainerLayout(
         ELayoutDirection::Vertical, 8.0f));
 
-    // Header.
+    // Top chrome: the application menu bar sits flush against the top edge,
+    // while the existing playground toolbar remains directly beneath it.
+    FWidgetLayout topChromeLayout;
+    topChromeLayout.width = FLayoutLength::Percent(100.0f);
+    topChromeLayout.height = FLayoutLength::Auto();
+    topChromeLayout.flexShrink = 0.0f;
+
+    ContainerWidget* topChrome = AddContainer(
+        *m_RootWidget,
+        nullptr,
+        topChromeLayout,
+        MakeContainerLayout(
+            ELayoutDirection::Vertical,
+            0.0f,
+            EAlignment::Stretch,
+            EJustification::Start));
+
+    if (!topChrome)
+        return false;
+
+    FWidgetLayout menuBarLayout;
+    menuBarLayout.width = FLayoutLength::Percent(100.0f);
+
+    auto menuBarOwner = Silverware::MakeUnique<MenuBarWidget>();
+    menuBarOwner->SetLayout(menuBarLayout);
+    MenuBarWidget* menuBar = menuBarOwner.get();
+
+    if (!topChrome->AddChild(Silverware::TUniquePtr<CoreWidget>(menuBarOwner.release())))
+        return false;
+
+    // FILE menu.
+    auto fileMenu = MakeContextMenu("MainMenuContext");
+    auto newFileSubmenu = MakeContextMenu("MainMenuContext");
+    if (!fileMenu || !newFileSubmenu)
+        return false;
+
+    MenuItemWidget* newProjectItem = AddMenuItem(*newFileSubmenu, "Project...");
+    MenuItemWidget* newSceneItem = AddMenuItem(*newFileSubmenu, "Scene");
+    MenuItemWidget* newMaterialItem = AddMenuItem(*newFileSubmenu, "Material");
+    MenuItemWidget* newFileItem = AddSubmenuItem(
+        *fileMenu,
+        "New",
+        std::move(newFileSubmenu),
+        ESubmenuOpenTrigger::Hover | ESubmenuOpenTrigger::Keyboard);
+    MenuItemWidget* openProjectItem = AddMenuItem(*fileMenu, "Open Project...", "Ctrl+O");
+    if (!newProjectItem || !newSceneItem || !newMaterialItem || !newFileItem || !openProjectItem ||
+        !AddContextMenuDivider(*fileMenu))
+    {
+        return false;
+    }
+
+    MenuItemWidget* saveProjectItem = AddMenuItem(*fileMenu, "Save", "Ctrl+S");
+    MenuItemWidget* saveAllItem = AddMenuItem(*fileMenu, "Save All", "Ctrl+Shift+S");
+    if (!saveProjectItem || !saveAllItem || !AddContextMenuDivider(*fileMenu))
+        return false;
+
+    MenuItemWidget* exitItem = AddMenuItem(*fileMenu, "Exit", "Alt+F4");
+    if (!exitItem)
+        return false;
+    MenuItemWidget* fileMenuItem = AddMenuBarMenu(*menuBar, "File", std::move(fileMenu));
+    if (!fileMenuItem)
+        return false;
+
+    // EDIT menu.
+    auto editMenu = MakeContextMenu("MainMenuContext");
+    if (!editMenu)
+        return false;
+    MenuItemWidget* undoItem = AddMenuItem(*editMenu, "Undo", "Ctrl+Z");
+    MenuItemWidget* redoItem = AddMenuItem(*editMenu, "Redo", "Ctrl+Shift+Z");
+    if (!undoItem || !redoItem || !AddContextMenuDivider(*editMenu))
+        return false;
+    MenuItemWidget* cutItem = AddMenuItem(*editMenu, "Cut", "Ctrl+X");
+    MenuItemWidget* copyItem = AddMenuItem(*editMenu, "Copy", "Ctrl+C");
+    MenuItemWidget* pasteItem = AddMenuItem(*editMenu, "Paste", "Ctrl+V");
+    if (!cutItem || !copyItem || !pasteItem)
+        return false;
+    MenuItemWidget* editMenuItem = AddMenuBarMenu(*menuBar, "Edit", std::move(editMenu));
+    if (!editMenuItem)
+        return false;
+
+    // VIEW menu.
+    auto viewMenu = MakeContextMenu("MainMenuContext");
+    auto layoutSubmenu = MakeContextMenu("MainMenuContext");
+    if (!viewMenu || !layoutSubmenu)
+        return false;
+    MenuItemWidget* defaultLayoutItem = AddMenuItem(*layoutSubmenu, "Default Layout");
+    MenuItemWidget* fourViewLayoutItem = AddMenuItem(*layoutSubmenu, "Four Views");
+    MenuItemWidget* viewportLayoutItem = AddSubmenuItem(
+        *viewMenu,
+        "Viewport Layout",
+        std::move(layoutSubmenu),
+        ESubmenuOpenTrigger::Hover | ESubmenuOpenTrigger::Keyboard);
+    MenuItemWidget* showGridItem = AddMenuItem(*viewMenu, "Show Grid");
+    MenuItemWidget* showStatsItem = AddMenuItem(*viewMenu, "Show Statistics");
+    if (!defaultLayoutItem || !fourViewLayoutItem || !viewportLayoutItem || !showGridItem || !showStatsItem)
+        return false;
+    MenuItemWidget* viewMenuItem = AddMenuBarMenu(*menuBar, "View", std::move(viewMenu));
+    if (!viewMenuItem)
+        return false;
+
+    // WINDOW menu.
+    auto windowMenu = MakeContextMenu("MainMenuContext");
+    if (!windowMenu)
+        return false;
+    MenuItemWidget* assetBrowserItem = AddMenuItem(*windowMenu, "Asset Browser");
+    MenuItemWidget* sceneHierarchyItem = AddMenuItem(*windowMenu, "Scene Hierarchy");
+    MenuItemWidget* inspectorItem = AddMenuItem(*windowMenu, "Inspector");
+    MenuItemWidget* outputLogItem = AddMenuItem(*windowMenu, "Output Log");
+    if (!assetBrowserItem || !sceneHierarchyItem || !inspectorItem || !outputLogItem)
+        return false;
+    MenuItemWidget* windowMenuItem = AddMenuBarMenu(*menuBar, "Window", std::move(windowMenu));
+    if (!windowMenuItem)
+        return false;
+
+    // HELP menu.
+    auto helpMenu = MakeContextMenu("MainMenuContext");
+    if (!helpMenu)
+        return false;
+    MenuItemWidget* documentationItem = AddMenuItem(*helpMenu, "Documentation");
+    MenuItemWidget* aboutItem = AddMenuItem(*helpMenu, "About Silverware");
+    if (!documentationItem || !aboutItem)
+        return false;
+    MenuItemWidget* helpMenuItem = AddMenuBarMenu(*menuBar, "Help", std::move(helpMenu));
+    if (!helpMenuItem)
+        return false;
+
+    ConnectMenuBarAction(newProjectItem, "File / New Project", m_MenuBarSampleConnections);
+    ConnectMenuBarAction(newSceneItem, "File / New Scene", m_MenuBarSampleConnections);
+    ConnectMenuBarAction(newMaterialItem, "File / New Material", m_MenuBarSampleConnections);
+    ConnectMenuBarAction(openProjectItem, "File / Open Project", m_MenuBarSampleConnections);
+    ConnectMenuBarAction(saveProjectItem, "File / Save", m_MenuBarSampleConnections);
+    ConnectMenuBarAction(saveAllItem, "File / Save All", m_MenuBarSampleConnections);
+    ConnectMenuBarAction(exitItem, "File / Exit", m_MenuBarSampleConnections);
+    ConnectMenuBarAction(undoItem, "Edit / Undo", m_MenuBarSampleConnections);
+    ConnectMenuBarAction(redoItem, "Edit / Redo", m_MenuBarSampleConnections);
+    ConnectMenuBarAction(cutItem, "Edit / Cut", m_MenuBarSampleConnections);
+    ConnectMenuBarAction(copyItem, "Edit / Copy", m_MenuBarSampleConnections);
+    ConnectMenuBarAction(pasteItem, "Edit / Paste", m_MenuBarSampleConnections);
+    ConnectMenuBarAction(defaultLayoutItem, "View / Default Layout", m_MenuBarSampleConnections);
+    ConnectMenuBarAction(fourViewLayoutItem, "View / Four Views", m_MenuBarSampleConnections);
+    ConnectMenuBarAction(showGridItem, "View / Show Grid", m_MenuBarSampleConnections);
+    ConnectMenuBarAction(showStatsItem, "View / Show Statistics", m_MenuBarSampleConnections);
+    ConnectMenuBarAction(assetBrowserItem, "Window / Asset Browser", m_MenuBarSampleConnections);
+    ConnectMenuBarAction(sceneHierarchyItem, "Window / Scene Hierarchy", m_MenuBarSampleConnections);
+    ConnectMenuBarAction(inspectorItem, "Window / Inspector", m_MenuBarSampleConnections);
+    ConnectMenuBarAction(outputLogItem, "Window / Output Log", m_MenuBarSampleConnections);
+    ConnectMenuBarAction(documentationItem, "Help / Documentation", m_MenuBarSampleConnections);
+    ConnectMenuBarAction(aboutItem, "Help / About Silverware", m_MenuBarSampleConnections);
+
+    // Existing playground toolbar.
     FWidgetLayout toolbarLayout;
     toolbarLayout.height = FLayoutLength::Units(54.0f);
     SetPadding(toolbarLayout, 0.0f, 14.0f, 0.0f, 14.0f);
 
     ContainerWidget* toolbar = AddContainer(
-        *m_RootWidget,
+        *topChrome,
         "Toolbar",
         toolbarLayout,
         MakeContainerLayout(
@@ -3343,7 +3540,7 @@ bool SilverwareEditorRenderer::BuildPlaygroundLayout()
         *assetMultiContextMenu,
         "Move to Folder",
         std::move(assetMoveSubmenu),
-        ESubmenuOpenTrigger::Click | ESubmenuOpenTrigger::Keyboard,
+        ESubmenuOpenTrigger::Hover | ESubmenuOpenTrigger::Click | ESubmenuOpenTrigger::Keyboard,
         assetSubmenuPlacement);
     MenuItemWidget* deleteAssetsItem = AddMenuItem(*assetMultiContextMenu, "Delete Selection", "Del");
     if (!duplicateAssetsItem || !exportFbxItem || !exportGltfItem || !exportUsdItem ||
@@ -3382,7 +3579,7 @@ bool SilverwareEditorRenderer::BuildPlaygroundLayout()
         *sceneContextMenu,
         "Add Component",
         std::move(addComponentSubmenu),
-        ESubmenuOpenTrigger::Click | ESubmenuOpenTrigger::Keyboard,
+        ESubmenuOpenTrigger::Hover | ESubmenuOpenTrigger::Click | ESubmenuOpenTrigger::Keyboard,
         assetSubmenuPlacement);
     MenuItemWidget* duplicateSceneNodesItem = AddMenuItem(*sceneContextMenu, "Duplicate Nodes", "Ctrl+D");
     MenuItemWidget* deleteSceneNodesItem = AddMenuItem(*sceneContextMenu, "Delete Nodes", "Del");
@@ -3455,7 +3652,7 @@ bool SilverwareEditorRenderer::BuildPlaygroundLayout()
         *viewportContextMenu,
         "Shading Mode",
         std::move(shadingSubmenu),
-        ESubmenuOpenTrigger::Click | ESubmenuOpenTrigger::Keyboard,
+        ESubmenuOpenTrigger::Hover | ESubmenuOpenTrigger::Click | ESubmenuOpenTrigger::Keyboard,
         assetSubmenuPlacement);
     if (!perspectiveViewItem || !freeCameraViewItem || !topViewItem || !frontViewItem || !rightViewItem ||
         !orthographicItem || !orientationItem || !solidShadingItem || !materialPreviewItem ||
@@ -5031,6 +5228,10 @@ void SilverwareEditorRenderer::Shutdown()
     for (auto& connection : m_ContextMenuSampleConnections)
         connection.Disconnect();
     m_ContextMenuSampleConnections.clear();
+
+    for (auto& connection : m_MenuBarSampleConnections)
+        connection.Disconnect();
+    m_MenuBarSampleConnections.clear();
 
     m_DropdownSelectionChangedConnection.Disconnect();
     m_ModalDropdownSelectionChangedConnection.Disconnect();

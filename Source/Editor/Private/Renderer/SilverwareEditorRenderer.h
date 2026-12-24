@@ -63,6 +63,7 @@ private:
     Silverware::FEventConnection m_TooltipManualOpenConnection;
     Silverware::FEventConnection m_TooltipManualCloseConnection;
     std::vector<Silverware::FEventConnection> m_ContextMenuSampleConnections;
+    std::vector<Silverware::FEventConnection> m_MenuBarSampleConnections;
     Silverware::FEventConnection m_DropdownSelectionChangedConnection;
     Silverware::FEventConnection m_ModalDropdownSelectionChangedConnection;
     decltype(m_PrimaryButtonClickConnection) m_FontButtonClickConnections[3];
