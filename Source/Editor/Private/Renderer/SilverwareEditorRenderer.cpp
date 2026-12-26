@@ -1088,6 +1088,8 @@ namespace
 
         auto widget = Silverware::MakeUnique<ListViewWidget>();
         widget->SetLayout(std::move(layout));
+        widget->SetDragSourceEnabled(true);
+        widget->SetDropTargetEnabled(true);
 
         ListViewWidget* rawWidget = widget.get();
         if (!parent.AddChild(Silverware::TUniquePtr<CoreWidget>(widget.release())))
@@ -1481,6 +1483,8 @@ namespace
 
         auto widget = Silverware::MakeUnique<TreeViewWidget>();
         widget->SetLayout(std::move(layout));
+        widget->SetDragSourceEnabled(true);
+        widget->SetDropTargetEnabled(true);
 
         TreeViewWidget* rawWidget = widget.get();
         if (!parent.AddChild(Silverware::TUniquePtr<CoreWidget>(widget.release())))
