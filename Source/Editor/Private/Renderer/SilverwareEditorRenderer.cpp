@@ -12,22 +12,28 @@
 #include "Silverware/Core/Widgets/Styling/WidgetEffectStyle.h"
 #include "Silverware/Core/Widgets/Styling/WidgetVisualStyle.h"
 #include "Silverware/Core/Widgets/Styling/BackgroundStyle.h"
+#include "Silverware/Core/Resources/ResourcePath.h"
 #include "Silverware/UI/Widgets/TextWidget.h"
 
 #include <cstddef>
 #include <chrono>
 #include <iomanip>
+#include <memory>
 #include <iostream>
 #include <sstream>
 #include <string>
 #include <type_traits>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
 #include "Silverware/UI/Widgets/ButtonWidget.h"
 #include "Silverware/UI/Widgets/CheckboxWidget.h"
 #include "Silverware/UI/Widgets/ImageWidget.h"
+#include "Silverware/UI/DragDrop/IDragDropSource.h"
+#include "Silverware/UI/DragDrop/IDragDropTarget.h"
+#include "Silverware/UI/Widgets/DragDrop/DragPreviewWidget.h"
 #include "Silverware/UI/Widgets/ProgressBarWidget.h"
 #include "Silverware/UI/Widgets/RadioButtonWidget.h"
 #include "Silverware/UI/Widgets/ToggleWidget.h"
@@ -1344,9 +1350,472 @@ namespace
         return "NODE";
     }
 
-    class FPlaygroundTreeNodeWidget final : public Silverware::ContainerWidget
+    struct FPlaygroundAssetDragPayload
+    {
+        std::string assetName;
+    };
+
+    struct FPlaygroundExternalFilesDragPayload
+    {
+        std::uint32_t fileCount = 0;
+    };
+
+    enum class EPlaygroundDragPreviewStatus : std::uint8_t
+    {
+        Neutral,
+        Accepted,
+        Rejected
+    };
+
+    struct FPlaygroundDragPreviewContent
+    {
+        Silverware::DragPreviewWidget* widget = nullptr;
+        Silverware::TextWidget* primaryText = nullptr;
+        Silverware::TextWidget* secondaryText = nullptr;
+        Silverware::ImageWidget* rejectionIcon = nullptr;
+        Silverware::ImageWidget* acceptanceIcon = nullptr;
+
+        void SetMessage(
+            std::string primary,
+            std::string secondary,
+            EPlaygroundDragPreviewStatus status = EPlaygroundDragPreviewStatus::Neutral)
+        {
+            if (primaryText)
+                primaryText->SetText(std::move(primary));
+            if (secondaryText)
+                secondaryText->SetText(std::move(secondary));
+
+            if (rejectionIcon || acceptanceIcon)
+            {
+                const auto setIconVisibility = [](Silverware::ImageWidget* icon, bool bVisible)
+                {
+                    if (!icon)
+                        return;
+
+                    Silverware::FWidgetLayout layout = icon->GetLayout();
+                    layout.visibility = bVisible
+                        ? Silverware::EVisibility::Visible
+                        : Silverware::EVisibility::Collapsed;
+                    icon->SetLayout(std::move(layout));
+                };
+
+                setIconVisibility(rejectionIcon, status == EPlaygroundDragPreviewStatus::Rejected);
+                setIconVisibility(acceptanceIcon, status == EPlaygroundDragPreviewStatus::Accepted);
+            }
+        }
+
+        [[nodiscard]] Silverware::FDragDropPreviewDescriptor MakeDescriptor() const
+        {
+            Silverware::FDragDropPreviewDescriptor descriptor;
+            descriptor.widget = widget ? widget->GetHandle() : Silverware::FWidgetHandle{};
+            return descriptor;
+        }
+    };
+
+    [[nodiscard]] Silverware::ImageWidget* AddDragPreviewStatusIcon(
+        Silverware::DragPreviewWidget& preview,
+        const Silverware::FResourcePath& iconPath)
+    {
+        using namespace Silverware;
+
+        auto icon = Silverware::MakeUnique<ImageWidget>();
+        FWidgetLayout iconLayout;
+        iconLayout.width = FLayoutLength::Units(18.0f);
+        iconLayout.height = FLayoutLength::Units(18.0f);
+        iconLayout.visibility = EVisibility::Collapsed;
+        icon->SetLayout(iconLayout);
+        if (!icon->SetSource(iconPath))
+            return nullptr;
+
+        FImageStyle imageStyle;
+        imageStyle.fit = EImageFit::Contain;
+        icon->SetImageStyle(std::move(imageStyle));
+        icon->SetStyleVariant("DragPreviewStatusIcon");
+
+        ImageWidget* result = icon.get();
+        if (!preview.AddChild(Silverware::TUniquePtr<CoreWidget>(icon.release())))
+            return nullptr;
+        return result;
+    }
+
+    [[nodiscard]] Silverware::TSharedPtr<FPlaygroundDragPreviewContent> AddTextDragPreview(
+        Silverware::ContainerWidget& owner,
+        const char* variant,
+        const char* primaryText,
+        const char* secondaryText,
+        const Silverware::FResourcePath* rejectionIconPath = nullptr,
+        const Silverware::FResourcePath* acceptanceIconPath = nullptr)
+    {
+        using namespace Silverware;
+
+        auto preview = Silverware::MakeUnique<DragPreviewWidget>();
+        preview->SetStyleVariant(variant ? variant : "Default");
+        preview->SetLayout(FWidgetLayout{});
+        preview->SetContainerLayout(MakeContainerLayout(
+            ELayoutDirection::Horizontal,
+            8.0f,
+            EAlignment::Center,
+            EJustification::Start));
+
+        auto state = Silverware::MakeShared<FPlaygroundDragPreviewContent>();
+        state->widget = preview.get();
+
+        FWidgetLayout contentLayout;
+        contentLayout.width = FLayoutLength::Auto();
+        contentLayout.height = FLayoutLength::Auto();
+        ContainerWidget* content = AddContainer(
+            *preview,
+            "DragPreviewTextStack",
+            contentLayout,
+            MakeContainerLayout(
+                ELayoutDirection::Vertical,
+                2.0f,
+                EAlignment::Start,
+                EJustification::Center));
+        if (!content)
+            return nullptr;
+
+        state->primaryText = AddText(*content, primaryText ? primaryText : "Dragging", "DragPreviewPrimary");
+        state->secondaryText = AddText(*content, secondaryText ? secondaryText : "", "DragPreviewSecondary");
+        if (!state->primaryText || !state->secondaryText)
+            return nullptr;
+
+        if (rejectionIconPath)
+        {
+            state->rejectionIcon = AddDragPreviewStatusIcon(*preview, *rejectionIconPath);
+            if (!state->rejectionIcon)
+                return nullptr;
+        }
+        if (acceptanceIconPath)
+        {
+            state->acceptanceIcon = AddDragPreviewStatusIcon(*preview, *acceptanceIconPath);
+            if (!state->acceptanceIcon)
+                return nullptr;
+        }
+
+        if (!owner.AddChild(Silverware::TUniquePtr<CoreWidget>(preview.release())))
+            return nullptr;
+
+        return state;
+    }
+
+    [[nodiscard]] bool IsTreeNodeDescendant(
+        const Silverware::TreeViewWidget& treeView,
+        Silverware::FTreeViewNodeID node,
+        Silverware::FTreeViewNodeID ancestor)
+    {
+        using namespace Silverware;
+
+        std::optional<FTreeViewNodeID> parent = treeView.GetParentNode(node);
+        while (parent)
+        {
+            if (*parent == ancestor)
+                return true;
+            parent = treeView.GetParentNode(*parent);
+        }
+        return false;
+    }
+
+    struct FPlaygroundTreeReparentPreviewState
+    {
+        Silverware::TSharedPtr<FPlaygroundDragPreviewContent> content;
+
+        void Update(
+            const Silverware::TreeViewWidget& treeView,
+            const Silverware::FDragDropActiveContext& context) const
+        {
+            using namespace Silverware;
+
+            if (!content)
+                return;
+
+            const auto* payload = context.payload.Get<FTreeViewNodeDragPayload>();
+            if (!payload || payload->nodes.empty())
+                return;
+
+            const FTreeViewNodeID sourceNode = payload->nodes.front();
+            const std::string sourceLabel(treeView.GetNodeLabel(sourceNode));
+            const FTreeViewNodeID targetNode = static_cast<FTreeViewNodeID>(context.semanticTargetID);
+            const bool bHasTarget = targetNode != InvalidTreeViewNodeID && treeView.ContainsNode(targetNode);
+            const std::string targetLabel = bHasTarget
+                ? std::string(treeView.GetNodeLabel(targetNode))
+                : std::string{};
+
+            if (context.acceptance == EDragDropAcceptance::Reject && bHasTarget)
+            {
+                bool bWouldCreateCycle = false;
+                for (const FTreeViewNodeID draggedNode : payload->nodes)
+                {
+                    if (draggedNode == targetNode || IsTreeNodeDescendant(treeView, targetNode, draggedNode))
+                    {
+                        bWouldCreateCycle = true;
+                        break;
+                    }
+                }
+
+                if (context.dropPosition == EDragDropPosition::On)
+                {
+                    const bool bReparentingDisabled = !treeView.IsReparentingEnabled();
+                    content->SetMessage(
+                        "Cannot Reparent " + sourceLabel + " to " + targetLabel,
+                        bWouldCreateCycle
+                            ? "A node cannot be moved into its own descendant."
+                            : (bReparentingDisabled
+                                ? "Reparenting is disabled for this TreeView."
+                                : "This node cannot contain children."),
+                        EPlaygroundDragPreviewStatus::Rejected);
+                }
+                else
+                {
+                    content->SetMessage(
+                        "Cannot Reorder " + sourceLabel + " near " + targetLabel,
+                        bWouldCreateCycle
+                            ? "Moving this node here would create a hierarchy cycle."
+                            : "This sibling position is not available.",
+                        EPlaygroundDragPreviewStatus::Rejected);
+                }
+                return;
+            }
+
+            if (context.acceptance == EDragDropAcceptance::Accept && bHasTarget)
+            {
+                switch (context.dropPosition)
+                {
+                    case EDragDropPosition::Before:
+                        content->SetMessage(
+                            "Reordering " + sourceLabel + " before " + targetLabel,
+                            "Drop to place this node before its sibling.",
+                            EPlaygroundDragPreviewStatus::Accepted);
+                        return;
+                    case EDragDropPosition::After:
+                        content->SetMessage(
+                            "Reordering " + sourceLabel + " after " + targetLabel,
+                            "Drop to place this node after its sibling.",
+                            EPlaygroundDragPreviewStatus::Accepted);
+                        return;
+                    case EDragDropPosition::On:
+                    {
+                        const std::optional<FTreeViewNodeID> currentParent =
+                            treeView.GetParentNode(sourceNode);
+                        const bool bKeepsParent = currentParent && *currentParent == targetNode;
+                        content->SetMessage(
+                            bKeepsParent
+                                ? "Reordering " + sourceLabel + " within " + targetLabel
+                                : "Reparenting " + sourceLabel + " to " + targetLabel,
+                            bKeepsParent
+                                ? "Drop to move this node to the end of its current parent."
+                                : "Drop to make this node a child of the destination.",
+                            EPlaygroundDragPreviewStatus::Accepted);
+                        return;
+                    }
+                    default:
+                        break;
+                }
+            }
+
+            if (context.acceptance == EDragDropAcceptance::Reject)
+            {
+                content->SetMessage(
+                    "Cannot Move " + sourceLabel,
+                    "This drop would change the node's parent or is not allowed.",
+                    EPlaygroundDragPreviewStatus::Rejected);
+                return;
+            }
+
+            if (context.acceptance == EDragDropAcceptance::Accept)
+            {
+                content->SetMessage(
+                    "Move " + sourceLabel,
+                    "Drop to append this node to the root collection.",
+                    EPlaygroundDragPreviewStatus::Accepted);
+                return;
+            }
+
+            content->SetMessage(
+                "Move " + sourceLabel,
+                "Drop above or below a node to reorder, or onto a folder to reparent.");
+        }
+    };
+
+    struct FPlaygroundAssetMovePreviewState
+    {
+        Silverware::TSharedPtr<FPlaygroundDragPreviewContent> content;
+
+        void Update(const Silverware::FDragDropActiveContext& context) const
+        {
+            using namespace Silverware;
+
+            if (!content)
+                return;
+
+            const auto* payload = context.payload.Get<FPlaygroundAssetDragPayload>();
+            if (!payload)
+                return;
+
+            const char* targetName = nullptr;
+            switch (context.semanticTargetID)
+            {
+                case 7101: targetName = "Materials"; break;
+                case 7102: targetName = "Read Only"; break;
+                default: break;
+            }
+
+            if (context.acceptance == EDragDropAcceptance::Reject && targetName)
+            {
+                content->SetMessage(
+                    "Cannot move " + payload->assetName + " to " + targetName,
+                    "This destination is read-only.",
+                    EPlaygroundDragPreviewStatus::Rejected);
+            }
+            else if (context.acceptance == EDragDropAcceptance::Accept && targetName)
+            {
+                content->SetMessage(
+                    "Move " + payload->assetName + " to " + targetName,
+                    "Drop to move this asset into the folder.",
+                    EPlaygroundDragPreviewStatus::Accepted);
+            }
+            else if (context.acceptance == EDragDropAcceptance::Accept)
+            {
+                content->SetMessage(
+                    "Move " + payload->assetName,
+                    "Drop to complete this move.",
+                    EPlaygroundDragPreviewStatus::Accepted);
+            }
+            else
+            {
+                content->SetMessage(
+                    "Move " + payload->assetName,
+                    "Choose a destination folder.");
+            }
+        }
+    };
+
+    struct FPlaygroundImportPreviewState
+    {
+        Silverware::TSharedPtr<FPlaygroundDragPreviewContent> content;
+
+        void Update(const Silverware::FDragDropActiveContext& context) const
+        {
+            using namespace Silverware;
+
+            if (!content)
+                return;
+
+            const auto* payload = context.payload.Get<FPlaygroundExternalFilesDragPayload>();
+            if (!payload)
+                return;
+
+            if (context.acceptance == EDragDropAcceptance::Accept)
+            {
+                content->SetMessage(
+                    "Import " + std::to_string(payload->fileCount) + " files",
+                    "Into Project / Content",
+                    EPlaygroundDragPreviewStatus::Accepted);
+            }
+            else
+            {
+                content->SetMessage(
+                    std::to_string(payload->fileCount) + " external files",
+                    "Drop into Project Content to import.");
+            }
+        }
+    };
+
+    [[nodiscard]] Silverware::TSharedPtr<FPlaygroundDragPreviewContent> AddImportDragPreview(
+        Silverware::ContainerWidget& owner,
+        const Silverware::FResourcePath* rejectionIconPath,
+        const Silverware::FResourcePath* acceptanceIconPath)
+    {
+        using namespace Silverware;
+
+        auto preview = Silverware::MakeUnique<DragPreviewWidget>();
+        preview->SetStyleVariant("MinimalFiles");
+        preview->SetContainerLayout(MakeContainerLayout(
+            ELayoutDirection::Horizontal,
+            10.0f,
+            EAlignment::Center,
+            EJustification::Start));
+
+        auto state = Silverware::MakeShared<FPlaygroundDragPreviewContent>();
+        state->widget = preview.get();
+
+        FWidgetLayout stackLayout;
+        stackLayout.width = FLayoutLength::Auto();
+        stackLayout.height = FLayoutLength::Auto();
+        ContainerWidget* fileStack = AddContainer(
+            *preview,
+            "DragPreviewFileStack",
+            stackLayout,
+            MakeContainerLayout(
+                ELayoutDirection::Horizontal,
+                3.0f,
+                EAlignment::Center,
+                EJustification::Start));
+        if (!fileStack)
+            return nullptr;
+
+        for (const char* label : {"PNG", "FBX", "WAV", "+4"})
+        {
+            FWidgetLayout tileLayout;
+            tileLayout.width = FLayoutLength::Units(label[0] == '+' ? 28.0f : 34.0f);
+            tileLayout.height = FLayoutLength::Units(38.0f);
+            ContainerWidget* tile = AddContainer(
+                *fileStack,
+                label[0] == '+' ? "DragPreviewFileCount" : "DragPreviewFileTile",
+                tileLayout,
+                MakeContainerLayout(
+                    ELayoutDirection::Horizontal,
+                    0.0f,
+                    EAlignment::Center,
+                    EJustification::Center));
+            if (!tile || !AddText(*tile, label, "DragPreviewFileTileLabel"))
+                return nullptr;
+        }
+
+        FWidgetLayout textStackLayout;
+        textStackLayout.width = FLayoutLength::Auto();
+        textStackLayout.height = FLayoutLength::Auto();
+        ContainerWidget* textStack = AddContainer(
+            *preview,
+            "DragPreviewTextStack",
+            textStackLayout,
+            MakeContainerLayout(
+                ELayoutDirection::Vertical,
+                2.0f,
+                EAlignment::Start,
+                EJustification::Center));
+        if (!textStack)
+            return nullptr;
+
+        state->primaryText = AddText(*textStack, "7 external files", "DragPreviewPrimary");
+        state->secondaryText = AddText(*textStack, "Drop into Project Content to import.", "DragPreviewSecondary");
+        if (!state->primaryText || !state->secondaryText)
+            return nullptr;
+
+        if (rejectionIconPath)
+        {
+            state->rejectionIcon = AddDragPreviewStatusIcon(*preview, *rejectionIconPath);
+            if (!state->rejectionIcon)
+                return nullptr;
+        }
+        if (acceptanceIconPath)
+        {
+            state->acceptanceIcon = AddDragPreviewStatusIcon(*preview, *acceptanceIconPath);
+            if (!state->acceptanceIcon)
+                return nullptr;
+        }
+
+        if (!owner.AddChild(Silverware::TUniquePtr<CoreWidget>(preview.release())))
+            return nullptr;
+
+        return state;
+    }
+
+    class FPlaygroundTreeNodeWidget final : public Silverware::ContainerWidget,
+        public Silverware::IDragDropTarget
     {
     private:
+        Silverware::TreeViewWidget* m_OwnerTreeView = nullptr;
         Silverware::FTreeViewNodeID m_BoundNodeID = Silverware::InvalidTreeViewNodeID;
         Silverware::TextWidget* m_KindText = nullptr;
         Silverware::TextWidget* m_NameText = nullptr;
@@ -1357,10 +1826,15 @@ namespace
         bool m_bBinding = false;
 
     public:
-        explicit FPlaygroundTreeNodeWidget(const Silverware::FTreeViewNodeContext& context)
+        explicit FPlaygroundTreeNodeWidget(
+            Silverware::TreeViewWidget& ownerTreeView,
+            const Silverware::FTreeViewNodeContext& context)
+            : m_OwnerTreeView(&ownerTreeView)
         {
             using namespace Silverware;
 
+            SetStyleVariant("PlaygroundDragTreeNode");
+            SetPointerInteractable(true);
             SetContainerLayout(MakeContainerLayout(
                 ELayoutDirection::Horizontal,
                 8.0f,
@@ -1452,10 +1926,72 @@ namespace
             return m_BoundNodeID;
         }
 
+        [[nodiscard]] const Silverware::CoreWidget* GetDropPositionWidget(
+            const Silverware::FDragDropActiveContext& context) const noexcept override
+        {
+            (void)context;
+            return this;
+        }
+
+        [[nodiscard]] Silverware::FDragDropEvaluation EvaluateDrop(
+            const Silverware::FDragDropActiveContext& context) const override
+        {
+            using namespace Silverware;
+
+            if (!m_OwnerTreeView || m_BoundNodeID == InvalidTreeViewNodeID ||
+                !m_OwnerTreeView->ContainsNode(m_BoundNodeID))
+            {
+                return FDragDropEvaluation::Ignore();
+            }
+
+            // The row owns only the visual treatment for an On drop. Reuse the
+            // TreeView's authoritative validation so disabled reparenting, cycle
+            // prevention, and the master drop-target switch cannot be bypassed.
+            const FDragDropEvaluation evaluation = m_OwnerTreeView->EvaluateDrop(context);
+            if (evaluation.position != EDragDropPosition::On ||
+                evaluation.semanticTargetID != m_BoundNodeID)
+            {
+                // Before / After belong to the TreeView ancestor, which resolves
+                // the canonical sibling insertion boundary and its indicator.
+                return FDragDropEvaluation::Ignore();
+            }
+
+            return evaluation;
+        }
+
+        void OnDragEnter(const Silverware::FDragDropActiveContext& context) override
+        {
+            OnDragOver(context);
+        }
+
+        void OnDragOver(const Silverware::FDragDropActiveContext& context) override
+        {
+            const char* state = context.acceptance == Silverware::EDragDropAcceptance::Accept
+                ? "accepted"
+                : "rejected";
+            (void)SetStyleAttribute("drop-state", state);
+        }
+
+        void OnDragLeave(const Silverware::FDragDropActiveContext& context) override
+        {
+            (void)context;
+            (void)RemoveStyleAttribute("drop-state");
+        }
+
+        [[nodiscard]] bool OnDrop(const Silverware::FDragDropActiveContext& context) override
+        {
+            // Do not call MoveNode directly here: TreeViewWidget::OnDrop performs
+            // the same policy checks as EvaluateDrop at commit time, so changing
+            // SetReparentingEnabled(false) during an active drag is still safe.
+            return m_OwnerTreeView && m_OwnerTreeView->OnDrop(context);
+        }
+
         void Bind(const Silverware::FTreeViewNodeContext& context)
         {
             using namespace Silverware;
 
+            // Presenters are recycled; never carry drop feedback to a different node.
+            (void)RemoveStyleAttribute("drop-state");
             m_BoundNodeID = context.id;
             if (m_KindText)
                 m_KindText->SetText(GetTreeNodeKindLabel(context.presentationType));
@@ -1475,6 +2011,439 @@ namespace
         }
     };
 
+    class FPlaygroundTreeViewDragSource final : public Silverware::ContainerWidget,
+        public Silverware::IDragDropSource
+    {
+    private:
+        Silverware::TreeViewWidget* m_TreeView = nullptr;
+        Silverware::TSharedPtr<FPlaygroundTreeReparentPreviewState> m_PreviewState;
+
+        [[nodiscard]] const FPlaygroundTreeNodeWidget* FindNodePresenter(
+            const Silverware::CoreWidget* widget) const noexcept
+        {
+            for (const Silverware::CoreWidget* current = widget; current; current = current->GetParent())
+            {
+                // Preserve interactive descendants such as the visibility checkbox and
+                // action button; dragging should only begin from the rest of the row.
+                if (dynamic_cast<const Silverware::CheckboxWidget*>(current) ||
+                    dynamic_cast<const Silverware::ButtonWidget*>(current))
+                {
+                    return nullptr;
+                }
+
+                if (auto* presenter = dynamic_cast<const FPlaygroundTreeNodeWidget*>(current))
+                    return presenter;
+                if (current == m_TreeView)
+                    break;
+            }
+            return nullptr;
+        }
+
+        [[nodiscard]] std::vector<Silverware::FTreeViewNodeID> ResolveDraggedNodes(
+            const Silverware::CoreWidget* hitWidget) const
+        {
+            using namespace Silverware;
+
+            if (!m_TreeView)
+                return {};
+
+            const FPlaygroundTreeNodeWidget* presenter = FindNodePresenter(hitWidget);
+            if (!presenter)
+                return {};
+
+            const FTreeViewNodeID hitNode = presenter->GetBoundNodeID();
+            if (hitNode == InvalidTreeViewNodeID || !m_TreeView->ContainsNode(hitNode))
+                return {};
+
+            std::vector<FTreeViewNodeID> selectedNodes = m_TreeView->IsNodeSelected(hitNode)
+                ? m_TreeView->GetSelectedNodes()
+                : std::vector<FTreeViewNodeID>{hitNode};
+            if (selectedNodes.empty())
+                return {};
+
+            std::unordered_set<FTreeViewNodeID> selectedSet(selectedNodes.begin(), selectedNodes.end());
+            std::vector<FTreeViewNodeID> topLevelNodes;
+            topLevelNodes.reserve(selectedNodes.size());
+            for (const FTreeViewNodeID selectedNode : selectedNodes)
+            {
+                bool bHasSelectedAncestor = false;
+                std::optional<FTreeViewNodeID> parent = m_TreeView->GetParentNode(selectedNode);
+                while (parent)
+                {
+                    if (selectedSet.contains(*parent))
+                    {
+                        bHasSelectedAncestor = true;
+                        break;
+                    }
+                    parent = m_TreeView->GetParentNode(*parent);
+                }
+                if (!bHasSelectedAncestor)
+                    topLevelNodes.push_back(selectedNode);
+            }
+            return topLevelNodes;
+        }
+
+    public:
+        explicit FPlaygroundTreeViewDragSource(
+            Silverware::TSharedPtr<FPlaygroundTreeReparentPreviewState> previewState)
+            : m_PreviewState(std::move(previewState))
+        {
+            SetPointerInteractable(true);
+            SetContainerLayout(MakeContainerLayout(ELayoutDirection::Vertical, 0.0f));
+        }
+
+        void SetTreeView(Silverware::TreeViewWidget* treeView) noexcept
+        {
+            m_TreeView = treeView;
+        }
+
+        [[nodiscard]] bool CanStartDrag(const Silverware::FDragDropInitialContext& context) const override
+        {
+            return m_TreeView && context.button == Silverware::EUIPointerButton::Primary &&
+                m_TreeView->IsEnabled() && !ResolveDraggedNodes(context.hitWidget.Get()).empty();
+        }
+
+        [[nodiscard]] Silverware::FDragDropPayload CreateDragPayload(
+            const Silverware::FDragDropInitialContext& context) override
+        {
+            if (!m_TreeView)
+                return {};
+
+            if (ResolveDraggedNodes(context.hitWidget.Get()).empty())
+                return {};
+
+            // Reuse TreeView's payload contract so its built-in target can handle
+            // Before / On / After / Append using the authoritative hierarchy model.
+            return m_TreeView->CreateDragPayload(context);
+        }
+
+        [[nodiscard]] Silverware::EDragDropOperationFlags GetSupportedOperations(
+            const Silverware::FDragDropInitialContext& context,
+            const Silverware::FDragDropPayload& payload) const override
+        {
+            (void)context;
+            return payload.Get<Silverware::FTreeViewNodeDragPayload>()
+                ? Silverware::EDragDropOperationFlags::Move
+                : Silverware::EDragDropOperationFlags::None;
+        }
+
+        void OnDragStarted(const Silverware::FDragDropActiveContext& context) override
+        {
+            if (m_TreeView)
+                m_TreeView->OnDragStarted(context);
+        }
+
+        void OnDragEnded(const Silverware::FDragDropActiveContext& context) override
+        {
+            if (m_TreeView)
+                m_TreeView->OnDragEnded(context);
+        }
+
+        [[nodiscard]] std::optional<Silverware::FDragDropPreviewDescriptor> CreateDragPreview(
+            const Silverware::FDragDropActiveContext& context) override
+        {
+            (void)context;
+            return m_PreviewState && m_PreviewState->content
+                ? std::optional<Silverware::FDragDropPreviewDescriptor>{m_PreviewState->content->MakeDescriptor()}
+                : std::nullopt;
+        }
+
+        void OnDragPreviewUpdated(const Silverware::FDragDropActiveContext& context) override
+        {
+            if (m_TreeView && m_PreviewState)
+                m_PreviewState->Update(*m_TreeView, context);
+        }
+    };
+
+    class FPlaygroundAssetDragSourceWidget final : public Silverware::ContainerWidget,
+        public Silverware::IDragDropSource
+    {
+    private:
+        std::string m_AssetName;
+        Silverware::TSharedPtr<FPlaygroundAssetMovePreviewState> m_PreviewState;
+
+    public:
+        FPlaygroundAssetDragSourceWidget(
+            std::string assetName,
+            Silverware::TSharedPtr<FPlaygroundAssetMovePreviewState> previewState)
+            : m_AssetName(std::move(assetName)),
+              m_PreviewState(std::move(previewState))
+        {
+            using namespace Silverware;
+
+            SetStyleVariant("DragPreviewAssetSource");
+            SetPointerInteractable(true);
+            SetContainerLayout(MakeContainerLayout(
+                ELayoutDirection::Horizontal,
+                8.0f,
+                EAlignment::Center,
+                EJustification::Start));
+            (void)AddText(*this, "MESH", "ListViewAssetKind");
+            (void)AddText(*this, m_AssetName, "ListViewAssetName");
+        }
+
+        [[nodiscard]] bool CanStartDrag(const Silverware::FDragDropInitialContext& context) const override
+        {
+            return context.button == Silverware::EUIPointerButton::Primary && IsEnabled();
+        }
+
+        [[nodiscard]] Silverware::FDragDropPayload CreateDragPayload(
+            const Silverware::FDragDropInitialContext& context) override
+        {
+            (void)context;
+            return Silverware::FDragDropPayload::Create(FPlaygroundAssetDragPayload{m_AssetName});
+        }
+
+        [[nodiscard]] Silverware::EDragDropOperationFlags GetSupportedOperations(
+            const Silverware::FDragDropInitialContext& context,
+            const Silverware::FDragDropPayload& payload) const override
+        {
+            (void)context;
+            return payload.Get<FPlaygroundAssetDragPayload>()
+                ? Silverware::EDragDropOperationFlags::Move
+                : Silverware::EDragDropOperationFlags::None;
+        }
+
+        [[nodiscard]] std::optional<Silverware::FDragDropPreviewDescriptor> CreateDragPreview(
+            const Silverware::FDragDropActiveContext& context) override
+        {
+            (void)context;
+            return m_PreviewState && m_PreviewState->content
+                ? std::optional<Silverware::FDragDropPreviewDescriptor>{m_PreviewState->content->MakeDescriptor()}
+                : std::nullopt;
+        }
+
+        void OnDragPreviewUpdated(const Silverware::FDragDropActiveContext& context) override
+        {
+            if (m_PreviewState)
+                m_PreviewState->Update(context);
+        }
+    };
+
+    class FPlaygroundAssetFolderTargetWidget final : public Silverware::ContainerWidget,
+        public Silverware::IDragDropTarget
+    {
+    private:
+        std::string m_FolderName;
+        std::uint64_t m_TargetID = 0;
+        bool m_bAcceptsMoves = true;
+        Silverware::TextWidget* m_StatusText = nullptr;
+
+    public:
+        FPlaygroundAssetFolderTargetWidget(
+            std::string folderName,
+            std::uint64_t targetID,
+            bool bAcceptsMoves,
+            Silverware::TextWidget* statusText)
+            : m_FolderName(std::move(folderName)),
+              m_TargetID(targetID),
+              m_bAcceptsMoves(bAcceptsMoves),
+              m_StatusText(statusText)
+        {
+            using namespace Silverware;
+
+            SetStyleVariant("DragPreviewFolderTarget");
+            SetPointerInteractable(true);
+            SetContainerLayout(MakeContainerLayout(
+                ELayoutDirection::Vertical,
+                3.0f,
+                EAlignment::Center,
+                EJustification::Center));
+            (void)AddText(*this, "DIR", "ListViewAssetKind");
+            (void)AddText(*this, m_FolderName, "ListViewAssetName");
+        }
+
+        [[nodiscard]] const Silverware::CoreWidget* GetDropPositionWidget(
+            const Silverware::FDragDropActiveContext& context) const noexcept override
+        {
+            (void)context;
+            return this;
+        }
+
+        [[nodiscard]] Silverware::FDragDropEvaluation EvaluateDrop(
+            const Silverware::FDragDropActiveContext& context) const override
+        {
+            if (!context.payload.Get<FPlaygroundAssetDragPayload>())
+                return Silverware::FDragDropEvaluation::Ignore();
+
+            return m_bAcceptsMoves
+                ? Silverware::FDragDropEvaluation::Accept(
+                    Silverware::EDragDropOperation::Move,
+                    Silverware::EDragDropPosition::On,
+                    m_TargetID)
+                : Silverware::FDragDropEvaluation::Reject(
+                    Silverware::EDragDropPosition::On,
+                    m_TargetID);
+        }
+
+        void OnDragEnter(const Silverware::FDragDropActiveContext& context) override
+        {
+            OnDragOver(context);
+        }
+
+        void OnDragOver(const Silverware::FDragDropActiveContext& context) override
+        {
+            (void)SetStyleAttribute("drop-state",
+                context.acceptance == Silverware::EDragDropAcceptance::Accept ? "accepted" : "rejected");
+        }
+
+        void OnDragLeave(const Silverware::FDragDropActiveContext& context) override
+        {
+            (void)context;
+            (void)RemoveStyleAttribute("drop-state");
+        }
+
+        [[nodiscard]] bool OnDrop(const Silverware::FDragDropActiveContext& context) override
+        {
+            const auto* payload = context.payload.Get<FPlaygroundAssetDragPayload>();
+            if (!payload || !m_bAcceptsMoves || context.acceptance != Silverware::EDragDropAcceptance::Accept ||
+                context.operation != Silverware::EDragDropOperation::Move)
+            {
+                return false;
+            }
+
+            if (m_StatusText)
+                m_StatusText->SetText("Moved " + payload->assetName + " into " + m_FolderName + ".");
+            return true;
+        }
+    };
+
+    class FPlaygroundExternalFilesSourceWidget final : public Silverware::ContainerWidget,
+        public Silverware::IDragDropSource
+    {
+    private:
+        std::uint32_t m_FileCount = 7;
+        Silverware::TSharedPtr<FPlaygroundImportPreviewState> m_PreviewState;
+
+    public:
+        explicit FPlaygroundExternalFilesSourceWidget(
+            Silverware::TSharedPtr<FPlaygroundImportPreviewState> previewState)
+            : m_PreviewState(std::move(previewState))
+        {
+            using namespace Silverware;
+
+            SetStyleVariant("DragPreviewExternalFilesSource");
+            SetPointerInteractable(true);
+            SetContainerLayout(MakeContainerLayout(
+                ELayoutDirection::Horizontal,
+                8.0f,
+                EAlignment::Center,
+                EJustification::Start));
+            (void)AddText(*this, "PNG  FBX  WAV", "ListViewAssetKind");
+            (void)AddText(*this, "7 external files", "ListViewAssetName");
+        }
+
+        [[nodiscard]] bool CanStartDrag(const Silverware::FDragDropInitialContext& context) const override
+        {
+            return context.button == Silverware::EUIPointerButton::Primary && IsEnabled();
+        }
+
+        [[nodiscard]] Silverware::FDragDropPayload CreateDragPayload(
+            const Silverware::FDragDropInitialContext& context) override
+        {
+            (void)context;
+            return Silverware::FDragDropPayload::Create(FPlaygroundExternalFilesDragPayload{m_FileCount});
+        }
+
+        [[nodiscard]] Silverware::EDragDropOperationFlags GetSupportedOperations(
+            const Silverware::FDragDropInitialContext& context,
+            const Silverware::FDragDropPayload& payload) const override
+        {
+            (void)context;
+            return payload.Get<FPlaygroundExternalFilesDragPayload>()
+                ? Silverware::EDragDropOperationFlags::Copy
+                : Silverware::EDragDropOperationFlags::None;
+        }
+
+        [[nodiscard]] std::optional<Silverware::FDragDropPreviewDescriptor> CreateDragPreview(
+            const Silverware::FDragDropActiveContext& context) override
+        {
+            (void)context;
+            return m_PreviewState && m_PreviewState->content
+                ? std::optional<Silverware::FDragDropPreviewDescriptor>{m_PreviewState->content->MakeDescriptor()}
+                : std::nullopt;
+        }
+
+        void OnDragPreviewUpdated(const Silverware::FDragDropActiveContext& context) override
+        {
+            if (m_PreviewState)
+                m_PreviewState->Update(context);
+        }
+    };
+
+    class FPlaygroundProjectContentTargetWidget final : public Silverware::ContainerWidget,
+        public Silverware::IDragDropTarget
+    {
+    private:
+        Silverware::TextWidget* m_StatusText = nullptr;
+
+    public:
+        explicit FPlaygroundProjectContentTargetWidget(Silverware::TextWidget* statusText)
+            : m_StatusText(statusText)
+        {
+            using namespace Silverware;
+
+            SetStyleVariant("DragPreviewProjectContentTarget");
+            SetPointerInteractable(true);
+            SetContainerLayout(MakeContainerLayout(
+                ELayoutDirection::Vertical,
+                3.0f,
+                EAlignment::Center,
+                EJustification::Center));
+            (void)AddText(*this, "IMPORT", "ListViewAssetKind");
+            (void)AddText(*this, "Project Content", "ListViewAssetName");
+        }
+
+        [[nodiscard]] const Silverware::CoreWidget* GetDropPositionWidget(
+            const Silverware::FDragDropActiveContext& context) const noexcept override
+        {
+            (void)context;
+            return this;
+        }
+
+        [[nodiscard]] Silverware::FDragDropEvaluation EvaluateDrop(
+            const Silverware::FDragDropActiveContext& context) const override
+        {
+            return context.payload.Get<FPlaygroundExternalFilesDragPayload>()
+                ? Silverware::FDragDropEvaluation::Accept(
+                    Silverware::EDragDropOperation::Copy,
+                    Silverware::EDragDropPosition::On,
+                    7201)
+                : Silverware::FDragDropEvaluation::Ignore();
+        }
+
+        void OnDragEnter(const Silverware::FDragDropActiveContext& context) override
+        {
+            OnDragOver(context);
+        }
+
+        void OnDragOver(const Silverware::FDragDropActiveContext& context) override
+        {
+            (void)SetStyleAttribute("drop-state",
+                context.acceptance == Silverware::EDragDropAcceptance::Accept ? "accepted" : "rejected");
+        }
+
+        void OnDragLeave(const Silverware::FDragDropActiveContext& context) override
+        {
+            (void)context;
+            (void)RemoveStyleAttribute("drop-state");
+        }
+
+        [[nodiscard]] bool OnDrop(const Silverware::FDragDropActiveContext& context) override
+        {
+            const auto* payload = context.payload.Get<FPlaygroundExternalFilesDragPayload>();
+            if (!payload || context.acceptance != Silverware::EDragDropAcceptance::Accept ||
+                context.operation != Silverware::EDragDropOperation::Copy)
+            {
+                return false;
+            }
+
+            if (m_StatusText)
+                m_StatusText->SetText("Import requested for " + std::to_string(payload->fileCount) + " files.");
+            return true;
+        }
+    };
+
     Silverware::TreeViewWidget* AddTreeView(
         Silverware::ContainerWidget& parent,
         Silverware::FWidgetLayout layout)
@@ -1483,8 +2452,6 @@ namespace
 
         auto widget = Silverware::MakeUnique<TreeViewWidget>();
         widget->SetLayout(std::move(layout));
-        widget->SetDragSourceEnabled(true);
-        widget->SetDropTargetEnabled(true);
 
         TreeViewWidget* rawWidget = widget.get();
         if (!parent.AddChild(Silverware::TUniquePtr<CoreWidget>(widget.release())))
@@ -1898,6 +2865,13 @@ bool SilverwareEditorRenderer::BuildPlaygroundLayout()
     using namespace Silverware;
 
     if (!m_RootWidget)
+        return false;
+
+    FResourcePath dragDropNoSignPath;
+    if (!FResourcePath::TryParse("silverware:/Icons/DragDrop-NoSign.svg", dragDropNoSignPath))
+        return false;
+    FResourcePath dragDropCheckPath;
+    if (!FResourcePath::TryParse("silverware:/Icons/DragDrop-Check.svg", dragDropCheckPath))
         return false;
 
     FWidgetLayout rootLayout;
@@ -3874,6 +4848,111 @@ bool SilverwareEditorRenderer::BuildPlaygroundLayout()
 
     (void)assetGridView->SetSelectedItem(1001);
 
+    // Application-composed drag previews: asset-to-folder moves and Finder-style file imports.
+    if (!AddText(*m_ListViewPlayground, "APPLICATION-COMPOSED DRAG PREVIEWS", "PanelTitle") ||
+        !AddText(*m_ListViewPlayground,
+            "Each source owns its preview composition. The preview changes when the semantic drop target changes.",
+            "Body"))
+    {
+        return false;
+    }
+
+    auto assetPreviewContent = AddTextDragPreview(
+        *m_RootWidget,
+        "AssetMove",
+        "Move SM_Robot.mesh",
+        "Choose a destination folder.",
+        &dragDropNoSignPath,
+        &dragDropCheckPath);
+    if (!assetPreviewContent)
+        return false;
+    auto assetPreviewState = Silverware::MakeShared<FPlaygroundAssetMovePreviewState>();
+    assetPreviewState->content = assetPreviewContent;
+
+    ContainerWidget* assetDragSamples = AddContainer(
+        *m_ListViewPlayground,
+        "DragPreviewSampleGroup",
+        FWidgetLayout{},
+        MakeContainerLayout(
+            ELayoutDirection::Horizontal,
+            10.0f,
+            EAlignment::Stretch,
+            EJustification::Start));
+    if (!assetDragSamples)
+        return false;
+
+    FWidgetLayout assetSourceLayout;
+    assetSourceLayout.width = FLayoutLength::Units(170.0f);
+    assetSourceLayout.height = FLayoutLength::Units(60.0f);
+    auto assetSource = Silverware::MakeUnique<FPlaygroundAssetDragSourceWidget>("SM_Robot.mesh", assetPreviewState);
+    assetSource->SetLayout(assetSourceLayout);
+    if (!assetDragSamples->AddChild(Silverware::TUniquePtr<CoreWidget>(assetSource.release())))
+        return false;
+
+    FWidgetLayout folderTargetLayout;
+    folderTargetLayout.width = FLayoutLength::Units(112.0f);
+    folderTargetLayout.height = FLayoutLength::Units(60.0f);
+    TextWidget* assetDragStatus = AddText(
+        *m_ListViewPlayground,
+        "Drag SM_Robot.mesh onto Materials. Read Only demonstrates a rejected destination.",
+        "Mono");
+    if (!assetDragStatus)
+        return false;
+
+    auto materialsFolder = Silverware::MakeUnique<FPlaygroundAssetFolderTargetWidget>(
+        "Materials", 7101, true, assetDragStatus);
+    materialsFolder->SetLayout(folderTargetLayout);
+    if (!assetDragSamples->AddChild(Silverware::TUniquePtr<CoreWidget>(materialsFolder.release())))
+        return false;
+
+    auto readOnlyFolder = Silverware::MakeUnique<FPlaygroundAssetFolderTargetWidget>(
+        "Read Only", 7102, false, assetDragStatus);
+    readOnlyFolder->SetLayout(folderTargetLayout);
+    if (!assetDragSamples->AddChild(Silverware::TUniquePtr<CoreWidget>(readOnlyFolder.release())))
+        return false;
+
+    auto importPreviewContent = AddImportDragPreview(
+        *m_RootWidget,
+        &dragDropNoSignPath,
+        &dragDropCheckPath);
+    if (!importPreviewContent)
+        return false;
+    auto importPreviewState = Silverware::MakeShared<FPlaygroundImportPreviewState>();
+    importPreviewState->content = importPreviewContent;
+
+    ContainerWidget* importDragSamples = AddContainer(
+        *m_ListViewPlayground,
+        "DragPreviewSampleGroup",
+        FWidgetLayout{},
+        MakeContainerLayout(
+            ELayoutDirection::Horizontal,
+            10.0f,
+            EAlignment::Stretch,
+            EJustification::Start));
+    if (!importDragSamples)
+        return false;
+
+    FWidgetLayout importSourceLayout;
+    importSourceLayout.width = FLayoutLength::Units(170.0f);
+    importSourceLayout.height = FLayoutLength::Units(60.0f);
+    auto importSource = Silverware::MakeUnique<FPlaygroundExternalFilesSourceWidget>(importPreviewState);
+    importSource->SetLayout(importSourceLayout);
+    if (!importDragSamples->AddChild(Silverware::TUniquePtr<CoreWidget>(importSource.release())))
+        return false;
+
+    FWidgetLayout importTargetLayout;
+    importTargetLayout.width = FLayoutLength::Units(130.0f);
+    importTargetLayout.height = FLayoutLength::Units(60.0f);
+    TextWidget* importStatus = AddText(
+        *m_ListViewPlayground,
+        "Drag the external file group onto Project Content to simulate an import.",
+        "Mono");
+    auto projectContentTarget =
+        Silverware::MakeUnique<FPlaygroundProjectContentTargetWidget>(importStatus);
+    projectContentTarget->SetLayout(importTargetLayout);
+    if (!importStatus || !importDragSamples->AddChild(Silverware::TUniquePtr<CoreWidget>(projectContentTarget.release())))
+        return false;
+
     // Tree view: hierarchical data with application-composed, recycled node content.
     if (!AddText(*m_ButtonPlayground, "TREE VIEW", "PanelTitle") ||
         !AddText(*m_ButtonPlayground,
@@ -3933,14 +5012,42 @@ bool SilverwareEditorRenderer::BuildPlaygroundLayout()
     if (!treeDoubleClickExpansionCheckbox)
         return false;
 
+    auto treePreviewContent = AddTextDragPreview(
+        *m_RootWidget,
+        "TreeReparent",
+        "Move a scene node",
+        "Drag onto a folder to change its parent.",
+        &dragDropNoSignPath,
+        &dragDropCheckPath);
+    if (!treePreviewContent)
+        return false;
+    auto treePreviewState = Silverware::MakeShared<FPlaygroundTreeReparentPreviewState>();
+    treePreviewState->content = treePreviewContent;
+
     FWidgetLayout treeViewLayout;
     treeViewLayout.width = FLayoutLength::Percent(94.0f);
     treeViewLayout.height = FLayoutLength::Units(268.0f);
 
-    TreeViewWidget* sceneTreeView = AddTreeView(*m_ButtonPlayground, treeViewLayout);
+    auto treeDragSourceOwner = Silverware::MakeUnique<FPlaygroundTreeViewDragSource>(treePreviewState);
+    treeDragSourceOwner->SetLayout(treeViewLayout);
+    FPlaygroundTreeViewDragSource* treeDragSource = treeDragSourceOwner.get();
+    if (!m_ButtonPlayground->AddChild(Silverware::TUniquePtr<CoreWidget>(treeDragSourceOwner.release())))
+        return false;
+
+    FWidgetLayout sceneTreeLayout;
+    sceneTreeLayout.width = FLayoutLength::Percent(100.0f);
+    sceneTreeLayout.height = FLayoutLength::Percent(100.0f);
+    TreeViewWidget* sceneTreeView = AddTreeView(*treeDragSource, sceneTreeLayout);
     if (!sceneTreeView)
         return false;
 
+    treeDragSource->SetTreeView(sceneTreeView);
+    // The stable parent wrapper provides the application-specific source and preview.
+    // TreeView owns the hierarchy policy and sibling insertion indicator. Individual
+    // node rows handle only the On zone so they can provide the parent-item tint.
+    sceneTreeView->SetDragSourceEnabled(false);
+    sceneTreeView->SetDropTargetEnabled(true);
+    sceneTreeView->SetReparentingEnabled(true);
     sceneTreeView->SetSelectionMode(EListViewSelectionMode::Multiple);
     sceneTreeView->SetIndentWidth(18.0f);
     sceneTreeView->SetItemExtent(28.0f);
@@ -3957,10 +5064,10 @@ bool SilverwareEditorRenderer::BuildPlaygroundLayout()
     GetPlaygroundTreeVisibilityStates().clear();
 
     sceneTreeView->SetNodeWidgetFactory(
-        [](const FTreeViewNodeContext& context) -> Silverware::TUniquePtr<ContainerWidget>
+        [sceneTreeView](const FTreeViewNodeContext& context) -> Silverware::TUniquePtr<ContainerWidget>
         {
             return Silverware::TUniquePtr<ContainerWidget>(
-                Silverware::MakeUnique<FPlaygroundTreeNodeWidget>(context).release());
+                Silverware::MakeUnique<FPlaygroundTreeNodeWidget>(*sceneTreeView, context).release());
         });
     sceneTreeView->SetNodeWidgetBinder(
         [](ContainerWidget& widget, const FTreeViewNodeContext& context)
@@ -4061,7 +5168,9 @@ bool SilverwareEditorRenderer::BuildPlaygroundLayout()
             "Select rows with click, Ctrl/Cmd-click or Shift-click. Right-click an already-selected node to preserve "
             "the group; right-click an unselected node to select it first. Context actions operate on the full selection. "
             "Use arrow keys, Home/End and Enter. Expand with the expander, "
-            "or enable double-click expansion above. Checkboxes and the ... buttons are application-owned node content.",
+            "or enable double-click expansion above. Checkboxes and the ... buttons are application-owned node content. "
+            "Drag above or below a node to reorder siblings; drag onto a folder to reparent. "
+            "Drag Main Scene onto Gameplay to see a rejected cycle with the red no-entry SVG preview.",
             "Body"))
     {
         return false;
