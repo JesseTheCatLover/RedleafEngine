@@ -58,6 +58,7 @@ private:
     Silverware::FEventConnection m_TreeViewNodeContextRequestedConnection;
     Silverware::FEventConnection m_TreeViewNodeActivatedConnection;
     Silverware::FEventConnection m_TreeViewNodeMovedConnection;
+    Silverware::FEventConnection m_ImportedTreeViewSelectionChangedConnection;
     Silverware::FEventConnection m_TreeViewExpandAllButtonClickConnection;
     Silverware::FEventConnection m_TreeViewCollapseAllButtonClickConnection;
     Silverware::FEventConnection m_TooltipManualOpenConnection;

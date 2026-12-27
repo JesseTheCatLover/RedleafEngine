@@ -1150,7 +1150,11 @@ namespace
             {1009, "PREF", "Player.prefab", "Prefab  |  7 components", {true, true}},
             {1010, "AUDIO", "Ambience.wav", "Audio  |  44.8 MB", {true, true}},
             {1011, "LOCK", "LegacyAsset.uasset", "Disabled item example", {false, true}},
-            {1012, "INFO", "Readme.txt", "Enabled, but not selectable", {true, false}}
+            {1012, "INFO", "Readme.txt", "Enabled, but not selectable", {true, false}},
+            {2001, "MESH", "Rock_Formation.mesh", "Static mesh  |  3.8 MB", {true, true}},
+            {2002, "TEX", "T_Stone.png", "Texture  |  5.2 MB", {true, true}},
+            {2003, "MAT", "M_Stone.mat", "Material  |  9 parameters", {true, true}},
+            {2004, "PREF", "Rock_Cluster.prefab", "Prefab  |  4 objects", {true, true}}
         };
 
         return records;
@@ -1266,7 +1270,8 @@ namespace
         Silverware::ListViewWidget& listView,
         bool bGridPresentation,
         Silverware::ContextMenuWidget* singleSelectionMenu,
-        Silverware::ContextMenuWidget* multiSelectionMenu)
+        Silverware::ContextMenuWidget* multiSelectionMenu,
+        const std::vector<Silverware::FListViewItemID>* itemIDs = nullptr)
     {
         using namespace Silverware;
 
@@ -1303,9 +1308,14 @@ namespace
             });
 
         std::vector<FListViewItemDescriptor> descriptors;
-        descriptors.reserve(GetPlaygroundAssetRecords().size());
+        descriptors.reserve(itemIDs ? itemIDs->size() : GetPlaygroundAssetRecords().size());
         for (const FPlaygroundAssetRecord& record : GetPlaygroundAssetRecords())
-            descriptors.push_back({record.id, record.options});
+        {
+            if (!itemIDs || std::find(itemIDs->begin(), itemIDs->end(), record.id) != itemIDs->end())
+                descriptors.push_back({record.id, record.options});
+        }
+        if (itemIDs && descriptors.size() != itemIDs->size())
+            return false;
 
         return listView.AddItems(descriptors);
     }
@@ -1536,9 +1546,20 @@ namespace
             const FTreeViewNodeID sourceNode = payload->nodes.front();
             const std::string sourceLabel(treeView.GetNodeLabel(sourceNode));
             const FTreeViewNodeID targetNode = static_cast<FTreeViewNodeID>(context.semanticTargetID);
-            const bool bHasTarget = targetNode != InvalidTreeViewNodeID && treeView.ContainsNode(targetNode);
+            const TreeViewWidget* targetTreeView = nullptr;
+            for (CoreWidget* current = context.hitWidget.Get(); current; current = current->GetParent())
+            {
+                if (auto* candidate = dynamic_cast<TreeViewWidget*>(current))
+                {
+                    targetTreeView = candidate;
+                    break;
+                }
+            }
+            const bool bHasTarget = targetTreeView && targetNode != InvalidTreeViewNodeID &&
+                targetTreeView->ContainsNode(targetNode);
+            const bool bCrossTree = targetTreeView && targetTreeView != &treeView;
             const std::string targetLabel = bHasTarget
-                ? std::string(treeView.GetNodeLabel(targetNode))
+                ? std::string(targetTreeView->GetNodeLabel(targetNode))
                 : std::string{};
 
             if (context.acceptance == EDragDropAcceptance::Reject && bHasTarget)
@@ -1546,7 +1567,8 @@ namespace
                 bool bWouldCreateCycle = false;
                 for (const FTreeViewNodeID draggedNode : payload->nodes)
                 {
-                    if (draggedNode == targetNode || IsTreeNodeDescendant(treeView, targetNode, draggedNode))
+                    if (!bCrossTree && (draggedNode == targetNode ||
+                        IsTreeNodeDescendant(treeView, targetNode, draggedNode)))
                     {
                         bWouldCreateCycle = true;
                         break;
@@ -1555,14 +1577,16 @@ namespace
 
                 if (context.dropPosition == EDragDropPosition::On)
                 {
-                    const bool bReparentingDisabled = !treeView.IsReparentingEnabled();
+                    const bool bReparentingDisabled = !treeView.IsReparentingEnabled() ||
+                        (targetTreeView && !targetTreeView->IsReparentingEnabled());
                     content->SetMessage(
                         "Cannot Reparent " + sourceLabel + " to " + targetLabel,
                         bWouldCreateCycle
                             ? "A node cannot be moved into its own descendant."
                             : (bReparentingDisabled
                                 ? "Reparenting is disabled for this TreeView."
-                                : "This node cannot contain children."),
+                                : (bCrossTree ? "Cross-tree transfer is not available." :
+                                    "This node cannot contain children.")),
                         EPlaygroundDragPreviewStatus::Rejected);
                 }
                 else
@@ -1602,9 +1626,11 @@ namespace
                             bKeepsParent
                                 ? "Reordering " + sourceLabel + " within " + targetLabel
                                 : "Reparenting " + sourceLabel + " to " + targetLabel,
-                            bKeepsParent
-                                ? "Drop to move this node to the end of its current parent."
-                                : "Drop to make this node a child of the destination.",
+                            bCrossTree
+                                ? "Drop to transfer this hierarchy into the other TreeView."
+                                : (bKeepsParent
+                                    ? "Drop to move this node to the end of its current parent."
+                                    : "Drop to make this node a child of the destination."),
                             EPlaygroundDragPreviewStatus::Accepted);
                         return;
                     }
@@ -1974,8 +2000,15 @@ namespace
 
         void OnDragLeave(const Silverware::FDragDropActiveContext& context) override
         {
-            (void)context;
+            if (m_OwnerTreeView)
+                m_OwnerTreeView->OnDragLeave(context);
             (void)RemoveStyleAttribute("drop-state");
+        }
+
+        void OnDragDropUpdate(const Silverware::FDragDropActiveContext& context, float deltaSeconds) override
+        {
+            if (m_OwnerTreeView)
+                m_OwnerTreeView->OnDragDropUpdate(context, deltaSeconds);
         }
 
         [[nodiscard]] bool OnDrop(const Silverware::FDragDropActiveContext& context) override
@@ -4008,7 +4041,7 @@ bool SilverwareEditorRenderer::BuildPlaygroundLayout()
     // Text inputs.
     if (!AddText(*m_ButtonPlayground, "TEXT INPUTS", "PanelTitle") ||
         !AddText(*m_ButtonPlayground,
-            "Single-line editing, hints, selection, maximum length and read-only behavior.",
+            "Single-line editing, hints, selection, maximum length, read-only behavior and selected-text drag/drop.",
             "Body"))
     {
         return false;
@@ -4030,7 +4063,8 @@ bool SilverwareEditorRenderer::BuildPlaygroundLayout()
         "Mono");
     if (!projectNameValueLabel ||
         !AddText(*m_ButtonPlayground,
-            "Try Ctrl/Cmd+A, Shift+Arrow selection and Enter to commit.",
+            "Try Ctrl/Cmd+A, Shift+Arrow selection and Enter to commit. You can drag selected text to the multiline field below; "
+            "hold Ctrl/Cmd while dropping to copy instead of move.",
             "Body"))
     {
         return false;
@@ -4105,7 +4139,7 @@ bool SilverwareEditorRenderer::BuildPlaygroundLayout()
     // Multiline text areas.
     if (!AddText(*m_ButtonPlayground, "MULTILINE TEXT AREAS", "PanelTitle") ||
         !AddText(*m_ButtonPlayground,
-            "Multiline editing, selection, word wrapping and Silverware-owned scrolling.",
+            "Multiline editing, selection, word wrapping, Silverware-owned scrolling and cross-field text drag/drop.",
             "Body"))
     {
         return false;
@@ -4135,7 +4169,8 @@ bool SilverwareEditorRenderer::BuildPlaygroundLayout()
         "Mono");
     if (!textAreaStatusLabel ||
         !AddText(*m_ButtonPlayground,
-            "Try Enter, Ctrl/Cmd+A, Shift+Arrow selection, and the Silverware scrollbars.",
+            "Try Enter, Ctrl/Cmd+A and Shift+Arrow selection. Drag text between this field and the single-line input above; "
+            "a drop replaces the target selection or inserts at its caret.",
             "Body"))
     {
         return false;
@@ -4747,15 +4782,62 @@ bool SilverwareEditorRenderer::BuildPlaygroundLayout()
         return false;
     }
 
-    FWidgetLayout listViewLayout;
-    listViewLayout.width = FLayoutLength::Percent(94.0f);
-    listViewLayout.height = FLayoutLength::Units(228.0f);
+    const std::vector<FListViewItemID> assetLibraryIDs{
+        1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009, 1010, 1011, 1012
+    };
+    const std::vector<FListViewItemID> incomingAssetIDs{2001, 2002, 2003, 2004};
 
-    ListViewWidget* assetListView = AddListView(
+    FWidgetLayout transferListsLayout;
+    transferListsLayout.width = FLayoutLength::Percent(94.0f);
+    transferListsLayout.height = FLayoutLength::Auto();
+    ContainerWidget* transferListsRow = AddContainer(
         *m_ListViewPlayground,
-        listViewLayout);
-    if (!assetListView || !ConfigurePlaygroundAssetList(*assetListView, false, assetSingleContextMenu, assetMultiContextMenu))
+        nullptr,
+        transferListsLayout,
+        MakeContainerLayout(ELayoutDirection::Horizontal, 12.0f, EAlignment::Start, EJustification::Start));
+    if (!transferListsRow)
         return false;
+
+    FWidgetLayout transferListColumnLayout;
+    transferListColumnLayout.width = FLayoutLength::Percent(50.0f);
+    transferListColumnLayout.height = FLayoutLength::Auto();
+    ContainerWidget* assetLibraryColumn = AddContainer(
+        *transferListsRow, nullptr, transferListColumnLayout,
+        MakeContainerLayout(ELayoutDirection::Vertical, 6.0f, EAlignment::Stretch, EJustification::Start));
+    ContainerWidget* incomingAssetsColumn = AddContainer(
+        *transferListsRow, nullptr, transferListColumnLayout,
+        MakeContainerLayout(ELayoutDirection::Vertical, 6.0f, EAlignment::Stretch, EJustification::Start));
+    if (!assetLibraryColumn || !incomingAssetsColumn ||
+        !AddText(*assetLibraryColumn, "ASSET LIBRARY", "Kicker") ||
+        !AddText(*incomingAssetsColumn, "TRANSFER DESTINATION", "Kicker"))
+    {
+        return false;
+    }
+
+    FWidgetLayout listViewLayout;
+    listViewLayout.width = FLayoutLength::Percent(100.0f);
+    listViewLayout.height = FLayoutLength::Units(206.0f);
+
+    ListViewWidget* assetListView = AddListView(*assetLibraryColumn, listViewLayout);
+    ListViewWidget* incomingAssetListView = AddListView(*incomingAssetsColumn, listViewLayout);
+    if (!assetListView || !incomingAssetListView ||
+        !ConfigurePlaygroundAssetList(
+            *assetListView, false, assetSingleContextMenu, assetMultiContextMenu, &assetLibraryIDs) ||
+        !ConfigurePlaygroundAssetList(
+            *incomingAssetListView, false, assetSingleContextMenu, assetMultiContextMenu, &incomingAssetIDs))
+    {
+        return false;
+    }
+
+    if (!AddText(*incomingAssetsColumn, "Drop assets here", "Mono"))
+        return false;
+    if (!AddText(*m_ListViewPlayground,
+            "Drag one or more assets between the two lists. Item IDs and presenter identity move with the items; "
+            "the destination must not already contain those IDs.",
+            "Body"))
+    {
+        return false;
+    }
 
     TextWidget* listViewStatus = AddText(
         *m_ListViewPlayground,
@@ -4843,7 +4925,8 @@ bool SilverwareEditorRenderer::BuildPlaygroundLayout()
     ListViewWidget* assetGridView = AddListView(
         *m_ListViewPlayground,
         gridListViewLayout);
-    if (!assetGridView || !ConfigurePlaygroundAssetList(*assetGridView, true, assetSingleContextMenu, assetMultiContextMenu))
+    if (!assetGridView || !ConfigurePlaygroundAssetList(
+            *assetGridView, true, assetSingleContextMenu, assetMultiContextMenu, &assetLibraryIDs))
         return false;
 
     (void)assetGridView->SetSelectedItem(1001);
@@ -5024,14 +5107,25 @@ bool SilverwareEditorRenderer::BuildPlaygroundLayout()
     auto treePreviewState = Silverware::MakeShared<FPlaygroundTreeReparentPreviewState>();
     treePreviewState->content = treePreviewContent;
 
+    FWidgetLayout treeTransferRowLayout;
+    treeTransferRowLayout.width = FLayoutLength::Percent(94.0f);
+    treeTransferRowLayout.height = FLayoutLength::Units(292.0f);
+    ContainerWidget* treeTransferRow = AddContainer(
+        *m_ButtonPlayground,
+        nullptr,
+        treeTransferRowLayout,
+        MakeContainerLayout(ELayoutDirection::Horizontal, 12.0f, EAlignment::Start, EJustification::Start));
+    if (!treeTransferRow)
+        return false;
+
     FWidgetLayout treeViewLayout;
-    treeViewLayout.width = FLayoutLength::Percent(94.0f);
+    treeViewLayout.width = FLayoutLength::Percent(50.0f);
     treeViewLayout.height = FLayoutLength::Units(268.0f);
 
     auto treeDragSourceOwner = Silverware::MakeUnique<FPlaygroundTreeViewDragSource>(treePreviewState);
     treeDragSourceOwner->SetLayout(treeViewLayout);
     FPlaygroundTreeViewDragSource* treeDragSource = treeDragSourceOwner.get();
-    if (!m_ButtonPlayground->AddChild(Silverware::TUniquePtr<CoreWidget>(treeDragSourceOwner.release())))
+    if (!treeTransferRow->AddChild(Silverware::TUniquePtr<CoreWidget>(treeDragSourceOwner.release())))
         return false;
 
     FWidgetLayout sceneTreeLayout;
@@ -5159,6 +5253,69 @@ bool SilverwareEditorRenderer::BuildPlaygroundLayout()
     (void)sceneTreeView->SetNodeExpanded(kPlayerNode, true);
     (void)sceneTreeView->SetSelectedNodes({kPlayerNode, kCameraBoomNode});
 
+    ContainerWidget* treeTransferTargetColumn = AddContainer(
+        *treeTransferRow,
+        nullptr,
+        treeViewLayout,
+        MakeContainerLayout(ELayoutDirection::Vertical, 6.0f, EAlignment::Stretch, EJustification::Start));
+    if (!treeTransferTargetColumn || !AddText(*treeTransferTargetColumn, "CROSS-TREE DESTINATION", "Kicker"))
+        return false;
+
+    FWidgetLayout treeTransferTargetLayout;
+    treeTransferTargetLayout.width = FLayoutLength::Percent(100.0f);
+    treeTransferTargetLayout.height = FLayoutLength::Units(238.0f);
+    TreeViewWidget* importedTreeView = AddTreeView(*treeTransferTargetColumn, treeTransferTargetLayout);
+    if (!importedTreeView)
+        return false;
+    importedTreeView->SetDragSourceEnabled(false);
+    importedTreeView->SetDropTargetEnabled(true);
+    importedTreeView->SetReparentingEnabled(true);
+    importedTreeView->SetSelectionMode(EListViewSelectionMode::Multiple);
+    importedTreeView->SetIndentWidth(18.0f);
+    importedTreeView->SetItemExtent(28.0f);
+    importedTreeView->SetOverscanRows(2);
+    importedTreeView->SetDragHoverExpandDelay(0.45f);
+    importedTreeView->SetNodeWidgetFactory(
+        [importedTreeView](const FTreeViewNodeContext& context) -> Silverware::TUniquePtr<ContainerWidget>
+        {
+            return Silverware::TUniquePtr<ContainerWidget>(
+                Silverware::MakeUnique<FPlaygroundTreeNodeWidget>(*importedTreeView, context).release());
+        });
+    importedTreeView->SetNodeWidgetBinder(
+        [](ContainerWidget& widget, const FTreeViewNodeContext& context)
+        {
+            auto* nodeWidget = dynamic_cast<FPlaygroundTreeNodeWidget*>(&widget);
+            if (nodeWidget)
+                nodeWidget->Bind(context);
+        });
+    constexpr FTreeViewNodeID kImportedRootNode = 3001;
+    constexpr FTreeViewNodeID kImportedFolderNode = 3002;
+    constexpr FTreeViewNodeID kImportedReadmeNode = 3003;
+    if (!importedTreeView->AddRootNode(
+            FTreeViewNodeDescriptor{kImportedRootNode, "Imported Content", "Folder", {true, true, true}}) ||
+        !importedTreeView->AddNode(
+            kImportedRootNode,
+            FTreeViewNodeDescriptor{kImportedFolderNode, "Drop Folder", "Folder", {true, true, true}}) ||
+        !importedTreeView->AddNode(
+            kImportedFolderNode,
+            FTreeViewNodeDescriptor{kImportedReadmeNode, "Existing Item", "Widget", {}}))
+    {
+        return false;
+    }
+    (void)importedTreeView->SetNodeExpanded(kImportedRootNode, true);
+    (void)importedTreeView->SetNodeExpanded(kImportedFolderNode, true);
+    TextWidget* importedTreeStatus = AddText(
+        *treeTransferTargetColumn,
+        FormatTreeViewStatus(*importedTreeView),
+        "Mono");
+    if (!importedTreeStatus)
+        return false;
+    m_ImportedTreeViewSelectionChangedConnection = importedTreeView->OnSelectionChanged().Connect(
+        [importedTreeView, importedTreeStatus](FTreeViewSelectionChangedEvent&)
+        {
+            importedTreeStatus->SetText(FormatTreeViewStatus(*importedTreeView));
+        });
+
     TextWidget* treeViewStatus = AddText(
         *m_ButtonPlayground,
         FormatTreeViewStatus(*sceneTreeView),
@@ -5170,7 +5327,8 @@ bool SilverwareEditorRenderer::BuildPlaygroundLayout()
             "Use arrow keys, Home/End and Enter. Expand with the expander, "
             "or enable double-click expansion above. Checkboxes and the ... buttons are application-owned node content. "
             "Drag above or below a node to reorder siblings; drag onto a folder to reparent. "
-            "Drag Main Scene onto Gameplay to see a rejected cycle with the red no-entry SVG preview.",
+            "The second TreeView accepts whole subtrees, preserving node IDs and expansion state. "
+            "Hover over a collapsed folder to expand it while dragging.",
             "Body"))
     {
         return false;
@@ -6332,6 +6490,7 @@ void SilverwareEditorRenderer::Shutdown()
     m_TreeViewNodeContextRequestedConnection.Disconnect();
     m_TreeViewNodeActivatedConnection.Disconnect();
     m_TreeViewNodeMovedConnection.Disconnect();
+    m_ImportedTreeViewSelectionChangedConnection.Disconnect();
     m_TreeViewExpandAllButtonClickConnection.Disconnect();
     m_TreeViewCollapseAllButtonClickConnection.Disconnect();
 
