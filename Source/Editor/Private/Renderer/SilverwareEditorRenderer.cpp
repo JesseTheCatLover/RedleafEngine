@@ -33,6 +33,7 @@
 #include "Silverware/UI/Widgets/ImageWidget.h"
 #include "Silverware/UI/DragDrop/IDragDropSource.h"
 #include "Silverware/UI/DragDrop/IDragDropTarget.h"
+#include "Silverware/UI/DragDrop/TextDragDropEvents.h"
 #include "Silverware/UI/Widgets/DragDrop/DragPreviewWidget.h"
 #include "Silverware/UI/Widgets/ProgressBarWidget.h"
 #include "Silverware/UI/Widgets/RadioButtonWidget.h"
@@ -4063,8 +4064,8 @@ bool SilverwareEditorRenderer::BuildPlaygroundLayout()
         "Mono");
     if (!projectNameValueLabel ||
         !AddText(*m_ButtonPlayground,
-            "Try Ctrl/Cmd+A, Shift+Arrow selection and Enter to commit. You can drag selected text to the multiline field below; "
-            "hold Ctrl/Cmd while dropping to copy instead of move.",
+            "Try Ctrl/Cmd+A, Shift+Arrow selection and Enter to commit. Hold Alt/Option while pressing and dragging selected text "
+            "to the multiline field. Hold Ctrl/Cmd as well to copy instead of move. This field uses Silverware's default SVG drag preview.",
             "Body"))
     {
         return false;
@@ -4119,7 +4120,7 @@ bool SilverwareEditorRenderer::BuildPlaygroundLayout()
     readOnlyInput->SetReadOnly(true);
 
     if (!AddText(*m_ButtonPlayground,
-            "You can focus, select and copy this value, but cannot modify it.",
+            "You can focus and select this value, but cannot modify it. Hold Alt/Option and drag selected text to an editable field; read-only sources always copy.",
             "Body") ||
         !AddText(*m_ButtonPlayground, "DISABLED", "Kicker"))
     {
@@ -4163,14 +4164,98 @@ bool SilverwareEditorRenderer::BuildPlaygroundLayout()
         "The viewport clips the editor's full content. Scrolling is routed through Silverware's ScrollView.\n"
         "Its scrollbars are Silverware ScrollbarWidgets.");
 
+    // Demonstrate both text drag preview paths:
+    // - projectNameInput uses Silverware's built-in SVG preview fallback.
+    // - projectDescriptionArea uses an application-owned DragPreviewWidget.
+    auto customTextPreview = Silverware::MakeUnique<DragPreviewWidget>();
+    customTextPreview->SetStyleVariant("EditorTextTransfer");
+    customTextPreview->SetLayout(FWidgetLayout{});
+    customTextPreview->SetContainerLayout(MakeContainerLayout(
+        ELayoutDirection::Horizontal,
+        10.0f,
+        EAlignment::Center,
+        EJustification::Start));
+
+    FWidgetLayout customPreviewBodyLayout;
+    customPreviewBodyLayout.width = FLayoutLength::Auto();
+    customPreviewBodyLayout.height = FLayoutLength::Auto();
+    ContainerWidget* customPreviewBody = AddContainer(
+        *customTextPreview,
+        "EditorTextTransferBody",
+        customPreviewBodyLayout,
+        MakeContainerLayout(
+            ELayoutDirection::Vertical,
+            2.0f,
+            EAlignment::Start,
+            EJustification::Center));
+    if (!customPreviewBody)
+        return false;
+
+    if (!AddText(*customPreviewBody, "TEXT SELECTION", "EditorTextTransferMeta"))
+        return false;
+
+    TextWidget* customPreviewSelectedText = AddText(
+        *customPreviewBody,
+        "Selected text appears here",
+        "EditorTextTransferContent");
+    FResourcePath customCutIconPath;
+    if (!FResourcePath::TryParse("silverware:/Icons/DragDrop-Cut.svg", customCutIconPath))
+        return false;
+
+    FWidgetLayout customPreviewOperationLayout;
+    customPreviewOperationLayout.width = FLayoutLength::Units(16.0f);
+    customPreviewOperationLayout.height = FLayoutLength::Units(16.0f);
+
+    FImageStyle customPreviewOperationStyle;
+    customPreviewOperationStyle.fit = EImageFit::Contain;
+
+    ImageWidget* customPreviewOperation = AddImage(
+        *customTextPreview,
+        std::move(customCutIconPath),
+        customPreviewOperationLayout,
+        customPreviewOperationStyle);
+    if (!customPreviewSelectedText || !customPreviewOperation ||
+        !customPreviewOperation->SetStyleAttribute("drag-preview-part", "operation"))
+    {
+        return false;
+    }
+
+    DragPreviewWidget* customTextPreviewWidget = customTextPreview.get();
+    if (!m_ButtonPlayground->AddChild(
+            Silverware::TUniquePtr<CoreWidget>(customTextPreview.release())))
+    {
+        return false;
+    }
+
+    if (!projectDescriptionArea->SetDragPreviewWidget(customTextPreviewWidget))
+        return false;
+
+    m_TextAreaDragPreviewUpdatedConnection = projectDescriptionArea->OnTextDragPreviewUpdated().Connect(
+        [customPreviewSelectedText, customPreviewOperation](FTextDragPreviewUpdatedEvent& event)
+        {
+            // selectedText is a view into the active drag payload. Copy it into
+            // the TextWidget during dispatch rather than retaining the view.
+            customPreviewSelectedText->SetText(std::string(event.selectedText));
+
+            const char* iconResource = event.dragOperation == EDragDropOperation::Copy
+                ? "silverware:/Icons/DragDrop-Copy.svg"
+                : "silverware:/Icons/DragDrop-Cut.svg";
+            FResourcePath iconPath;
+            if (FResourcePath::TryParse(iconResource, iconPath))
+                (void)customPreviewOperation->SetSource(std::move(iconPath));
+        });
+
     TextWidget* textAreaStatusLabel = AddText(
         *m_ButtonPlayground,
         FormatTextAreaStatus(projectDescriptionArea->GetText()),
         "Mono");
     if (!textAreaStatusLabel ||
         !AddText(*m_ButtonPlayground,
-            "Try Enter, Ctrl/Cmd+A and Shift+Arrow selection. Drag text between this field and the single-line input above; "
-            "a drop replaces the target selection or inserts at its caret.",
+            "Try Enter, Ctrl/Cmd+A and Shift+Arrow selection. Drag selected text between this field and the editable single-line input above. "
+            "The read-only path field also works as a source and always copies. Hold Alt/Option while pressing and dragging selected text; "
+            "hold Ctrl/Cmd as well to copy from editable sources. This field uses an application-owned DragPreviewWidget with SVG cut/copy icons; "
+            "the single-line fields use the built-in SVG preview. "
+            "A drop replaces the target selection or inserts at its caret.",
             "Body"))
     {
         return false;
@@ -6474,6 +6559,7 @@ void SilverwareEditorRenderer::Shutdown()
 
     m_TextAreaChangedConnection.Disconnect();
     m_TextAreaCommittedConnection.Disconnect();
+    m_TextAreaDragPreviewUpdatedConnection.Disconnect();
 
     m_ListViewSelectionChangedConnection.Disconnect();
     m_ListViewActiveItemChangedConnection.Disconnect();

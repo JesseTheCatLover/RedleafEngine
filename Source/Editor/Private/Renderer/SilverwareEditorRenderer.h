@@ -44,6 +44,7 @@ private:
     Silverware::FEventConnection m_TextInputCommittedConnection;
     Silverware::FEventConnection m_TextAreaChangedConnection;
     Silverware::FEventConnection m_TextAreaCommittedConnection;
+    Silverware::FEventConnection m_TextAreaDragPreviewUpdatedConnection;
     Silverware::FEventConnection m_ListViewSelectionChangedConnection;
     Silverware::FEventConnection m_ListViewActiveItemChangedConnection;
     Silverware::FEventConnection m_ListViewItemClickedConnection;
